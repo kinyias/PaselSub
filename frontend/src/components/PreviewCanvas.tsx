@@ -910,7 +910,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                         background: bgEn ? `rgba(${r}, ${g}, ${b}, ${bgAlpha})` : 'transparent',
                         textShadow: shadows.join(', '),
                         padding: bgEn ? '5px 12px' : '2px 6px',
-                        borderRadius: 6,
+                        borderRadius: bgEn ? (activeSegment?.bgRadius ?? 6) : 0,
                         textAlign: 'center' as const,
                         lineHeight: 1.35,
                         fontWeight: 600,

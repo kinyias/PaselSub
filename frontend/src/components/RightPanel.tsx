@@ -986,6 +986,20 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                               {Math.round(((selectedSeg.bgOpacity ?? 0.68) <= 1 ? (selectedSeg.bgOpacity ?? 0.68) * 100 : (selectedSeg.bgOpacity ?? 68)))}%
                             </span>
                           </div>
+                          <div className="prop-fx-row">
+                            <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Bo góc</span>
+                            <input
+                              id="prop-bg-radius"
+                              type="range"
+                              min={0}
+                              max={30}
+                              step={1}
+                              value={selectedSeg.bgRadius ?? 6}
+                              style={{ flex: 1 }}
+                              onChange={(e) => updateStyle({ bgRadius: Number(e.target.value) })}
+                            />
+                            <span className="prop-fx-val">{selectedSeg.bgRadius ?? 6}px</span>
+                          </div>
                         </div>
                       )}
                     </div>

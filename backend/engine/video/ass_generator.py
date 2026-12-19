@@ -97,6 +97,31 @@ def _split_dual_speaker_lines(text: str) -> list[str]:
     return [f"- {p.strip()}" for p in str(text or "").split("||") if p.strip()]
 
 
+def _ass_rounded_rect_path(w: float, h: float, r: float) -> str:
+    w = max(1.0, float(w))
+    h = max(1.0, float(h))
+    r = max(0.0, min(float(r), w / 2.0, h / 2.0))
+    if r <= 0.5:
+        return f"m 0 0 l {_js_round(w)} 0 l {_js_round(w)} {_js_round(h)} l 0 {_js_round(h)}"
+    k = 0.55228475
+    c = r * (1.0 - k)
+
+    def f(v: float) -> str:
+        return f"{v:.1f}"
+
+    return (
+        f"m {f(r)} 0 "
+        f"l {f(w - r)} 0 "
+        f"b {f(w - c)} 0 {f(w)} {f(c)} {f(w)} {f(r)} "
+        f"l {f(w)} {f(h - r)} "
+        f"b {f(w)} {f(h - c)} {f(w - c)} {f(h)} {f(w - r)} {f(h)} "
+        f"l {f(r)} {f(h)} "
+        f"b {f(c)} {f(h)} 0 {f(h - c)} 0 {f(h - r)} "
+        f"l 0 {f(r)} "
+        f"b 0 {f(c)} {f(c)} 0 {f(r)} 0"
+    )
+
+
 def generate_ass(
     segments: list[dict[str, Any]],
     video_w: int,
@@ -176,6 +201,9 @@ def generate_ass(
         prim = hex_to_ass_color(seg.get("fontColor") or "#ffffff", text_op)
         lh = _js_round(seg.get("realLineHeight") or fs * 1.25)
         py = _js_round(seg["realPaddingY"] if seg.get("realPaddingY") is not None else 12)
+        raw_radius = seg.get("bgRadius")
+        scale_h = max(0.5, float(video_h) / 720.0) if video_h > 0 else 1.0
+        bg_radius = max(0.0, float(6 if raw_radius is None else raw_radius) * scale_h)
 
         bx = _js_round(seg["realBoxX"]) if _is_finite(seg.get("realBoxX")) else None
         by = _js_round(seg["realBoxY"]) if _is_finite(seg.get("realBoxY")) else None
@@ -207,10 +235,11 @@ def generate_ass(
         for start, end, lines in page_spans:
             if bg_en and has_box:
                 bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
+                rect_path = _ass_rounded_rect_path(bw, bh, bg_radius)
                 events.append(
                     f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
                     f"{{\\an7\\pos({bx},{by})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
-                    f"m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
+                    f"{rect_path}{{\\p0}}"
                 )
 
             if has_box:
@@ -232,13 +261,39 @@ def generate_ass(
                 margin_v = 0 if has_norm_pos else max(24, _js_round(video_h * 0.08))
                 if bg_en and not stroke_en:
                     bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
-                    pad_bord = max(4, _js_round(fs * 0.28))
-                    events.append(
-                        f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
-                        f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
-                        f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
-                        f"{joined}"
-                    )
+                    if bg_radius > 0.5:
+                        pad_x = max(8, _js_round(fs * 0.45))
+                        pad_y = max(4, _js_round(fs * 0.25))
+                        max_chars = max((len(ln) for ln in lines), default=1)
+                        est_w = max(fs, _js_round(max_chars * fs * 0.56)) + pad_x * 2
+                        est_h = _js_round(len(lines) * lh) + pad_y * 2
+                        cx = _js_round(norm_x * video_w) if has_norm_pos else _js_round(video_w / 2.0)
+                        cy = (
+                            _js_round(norm_y * video_h)
+                            if has_norm_pos
+                            else _js_round(video_h - margin_v - est_h / 2.0)
+                        )
+                        bx0 = _js_round(cx - est_w / 2.0)
+                        by0 = _js_round(cy - est_h / 2.0)
+                        rect_path = _ass_rounded_rect_path(est_w, est_h, bg_radius)
+                        events.append(
+                            f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
+                            f"{{\\an7\\pos({bx0},{by0})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
+                            f"{rect_path}{{\\p0}}"
+                        )
+                        events.append(
+                            f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
+                            f"{{\\an5\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                            f"{joined}"
+                        )
+                    else:
+                        pad_bord = max(4, _js_round(fs * 0.28))
+                        events.append(
+                            f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
+                            f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
+                            f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
+                            f"{joined}"
+                        )
                 else:
                     events.append(
                         f"Dialogue: 1,{start},{end},Default,,0,0,{margin_v},,"

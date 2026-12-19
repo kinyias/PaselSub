@@ -25,6 +25,7 @@ export interface Segment {
   captionStyle?: 'box' | 'outline';
   backgroundColor?: string;
   bgOpacity?: number;
+  bgRadius?: number;
   bgEnabled?: boolean;
   strokeEnabled?: boolean;
   strokeColor?: string;
