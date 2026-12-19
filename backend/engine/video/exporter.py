@@ -897,60 +897,73 @@ class FfmpegExporter:
                 if isinstance(seg.get("subtitleRenderText"), str) and seg["subtitleRenderText"]
                 else (seg["translation"] if seg.get("translation") is not None else (seg.get("text") or ""))
             )
-            wpl = seg.get("wordsPerLine") or 12
-            lps = seg.get("linesPerSegment") or 2
+            wpl = max(1, int(seg.get("wordsPerLine") or 12))
+            lps = max(1, int(seg.get("linesPerSegment") or 2))
             words = [w for w in re.sub(r"\r?\n", " ", raw_text).strip().split() if w]
-            lines = list(seg["realLines"]) if isinstance(seg.get("realLines"), list) and seg["realLines"] else []
-            if not lines:
-                for k in range(0, len(words), wpl):
-                    lines.append(" ".join(words[k : k + wpl]))
-                lines = lines[:lps]
-            if not lines:
+            if isinstance(seg.get("realLines"), list) and seg["realLines"]:
+                pages = [list(seg["realLines"])]
+            else:
+                all_lines = [" ".join(words[k : k + wpl]) for k in range(0, len(words), wpl)]
+                pages = [all_lines[k : k + lps] for k in range(0, len(all_lines), lps)]
+            if not pages or not pages[0]:
                 continue
+
+            seg_start = float(seg["startTime"])
+            seg_end = float(seg["endTime"])
+            dur = max(0.001, seg_end - seg_start)
+            weights = [max(1, sum(len(ln.split()) for ln in page)) for page in pages]
+            total_weight = sum(weights)
+            page_spans = []
+            cursor = seg_start
+            for pi, page in enumerate(pages):
+                p_end = seg_end if pi == len(pages) - 1 else cursor + dur * (weights[pi] / total_weight)
+                page_spans.append((cursor, p_end, page))
+                cursor = p_end
 
             fs = _js_round(seg.get("realFontSize") or seg.get("fontSize") or 35)
             ff = str(seg.get("fontFamily") or "Arial").replace("'", "")
             fc = self.parse_color_to_ffmpeg(seg.get("fontColor") or "#ffffff", 1)
             oc = self.parse_color_to_ffmpeg(seg.get("outlineColor") or "#000000", 1)
             cstyle = seg.get("captionStyle") or "box"
-            enable = f"between(t,{seg['startTime']:.3f},{seg['endTime']:.3f})"
             lh = _js_round(seg.get("realLineHeight") or fs * 1.25)
             py = _js_round(seg.get("realPaddingY") or 12)
-            nlines = len(lines)
             bx = _js_round(seg["realBoxX"]) if _is_finite(seg.get("realBoxX")) else None
             by = _js_round(seg["realBoxY"]) if _is_finite(seg.get("realBoxY")) else None
             bw = _js_round(seg.get("realBoxWidth") or 0)
             bh = _js_round(seg.get("realBoxHeight") or 0)
             has_box = bx is not None and by is not None and bw > 0 and bh > 0
-            if cstyle == "box" and has_box:
-                bc = self.build_box_color(seg.get("backgroundColor") or "#000000", 0.6)
-                bp = f"[v_subbox{sidx}]"
-                graph.append(f"{cur}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color={bc}:t=fill:enable='{enable}'{bp}")
-                cur = bp
-            for li, line in enumerate(lines):
-                opad = f"[v_sub{sidx}_{li}]"
-                esc = self.escape_drawtext(line)
-                if has_box:
-                    x_expr = f"{bx}+({bw}-text_w)/2"
-                    y_expr = str(by + py + li * lh)
-                elif seg.get("realX") is not None:
-                    bx = _js_round(seg["realX"])
-                    by = _js_round(seg["realY"])
-                    x_expr = str(bx)
-                    y_expr = str(by + py + li * lh)
-                else:
-                    x_expr = "(w-text_w)/2"
-                    y_expr = f"h-{80 + (nlines - li) * lh}"
-                dt = f"drawtext=expansion=none:{self._font_arg(ff)}:text='{esc}':x={x_expr}:y={y_expr}:fontsize={fs}:fontcolor={fc}"
-                if cstyle == "box" and not has_box:
+            for pi, (p_start, p_end, lines) in enumerate(page_spans):
+                enable = f"between(t,{p_start:.3f},{p_end:.3f})"
+                nlines = len(lines)
+                if cstyle == "box" and has_box:
                     bc = self.build_box_color(seg.get("backgroundColor") or "#000000", 0.6)
-                    dt += f":box=1:boxcolor={bc}:boxborderw={py}"
-                elif cstyle == "outline":
-                    bw_px = max(1, _js_round(fs * 0.15 / 2.0))
-                    dt += f":borderw={bw_px}:bordercolor={oc}"
-                dt += f":enable='{enable}'"
-                graph.append(f"{cur}{dt}{opad}")
-                cur = opad
+                    bp = f"[v_subbox{sidx}_{pi}]"
+                    graph.append(f"{cur}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color={bc}:t=fill:enable='{enable}'{bp}")
+                    cur = bp
+                for li, line in enumerate(lines):
+                    opad = f"[v_sub{sidx}_{pi}_{li}]"
+                    esc = self.escape_drawtext(line)
+                    if has_box:
+                        x_expr = f"{bx}+({bw}-text_w)/2"
+                        y_expr = str(by + py + li * lh)
+                    elif seg.get("realX") is not None:
+                        rx = _js_round(seg["realX"])
+                        ry = _js_round(seg["realY"])
+                        x_expr = str(rx)
+                        y_expr = str(ry + py + li * lh)
+                    else:
+                        x_expr = "(w-text_w)/2"
+                        y_expr = f"h-{80 + (nlines - li) * lh}"
+                    dt = f"drawtext=expansion=none:{self._font_arg(ff)}:text='{esc}':x={x_expr}:y={y_expr}:fontsize={fs}:fontcolor={fc}"
+                    if cstyle == "box" and not has_box:
+                        bc = self.build_box_color(seg.get("backgroundColor") or "#000000", 0.6)
+                        dt += f":box=1:boxcolor={bc}:boxborderw={py}"
+                    elif cstyle == "outline":
+                        bw_px = max(1, _js_round(fs * 0.15 / 2.0))
+                        dt += f":borderw={bw_px}:bordercolor={oc}"
+                    dt += f":enable='{enable}'"
+                    graph.append(f"{cur}{dt}{opad}")
+                    cur = opad
 
         return cur
 

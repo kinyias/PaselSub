@@ -126,21 +126,32 @@ def generate_ass(
     for seg in segments:
         raw = subtitle_text_of_seg(seg)
         if "||" in raw:
-            lines = _split_dual_speaker_lines(raw)
+            pages = [_split_dual_speaker_lines(raw)]
         elif isinstance(seg.get("realLines"), list) and seg["realLines"]:
-            lines = list(seg["realLines"])
+            pages = [list(seg["realLines"])]
         else:
             words = re.sub(r"\r?\n", " ", str(raw)).strip().split()
             if not words:
                 continue
-            wpl = seg.get("wordsPerLine") or 12
-            lps = seg.get("linesPerSegment") or 2
-            lines = [" ".join(words[i : i + wpl]) for i in range(0, len(words), wpl)][:lps]
-        if not lines:
+            wpl = max(1, int(seg.get("wordsPerLine") or 12))
+            lps = max(1, int(seg.get("linesPerSegment") or 2))
+            all_lines = [" ".join(words[i : i + wpl]) for i in range(0, len(words), wpl)]
+            pages = [all_lines[i : i + lps] for i in range(0, len(all_lines), lps)]
+        if not pages or not pages[0]:
             continue
 
-        start = format_ass_time(seg["startTime"])
-        end = format_ass_time(seg["endTime"])
+        seg_start = float(seg["startTime"])
+        seg_end = float(seg["endTime"])
+        dur = max(0.001, seg_end - seg_start)
+        weights = [max(1, sum(len(ln.split()) for ln in page)) for page in pages]
+        total_weight = sum(weights)
+        page_spans: list[tuple[str, str, list[str]]] = []
+        cursor = seg_start
+        for pi, page in enumerate(pages):
+            p_end = seg_end if pi == len(pages) - 1 else cursor + dur * (weights[pi] / total_weight)
+            page_spans.append((format_ass_time(cursor), format_ass_time(p_end), page))
+            cursor = p_end
+
         raw_fs = seg.get("realFontSize")
         if _is_finite(raw_fs):
             fs = _js_round(float(raw_fs))
@@ -179,14 +190,6 @@ def generate_ass(
         norm_x = max(0.02, min(0.98, float(raw_sub_x))) if _is_finite(raw_sub_x) else 0.5
         norm_y = max(0.02, min(0.98, float(raw_sub_y))) if _is_finite(raw_sub_y) else 0.86
 
-        if bg_en and has_box:
-            bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
-            events.append(
-                f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
-                f"{{\\an7\\pos({bx},{by})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
-                f"m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
-            )
-
         if stroke_en:
             sc = hex_to_ass_color(seg.get("strokeColor") or seg.get("outlineColor") or "#000000")
             sa = hex_to_ass_color("#000000", text_op)["alpha"]
@@ -201,38 +204,47 @@ def generate_ass(
         else:
             shad_tag = "\\shad0"
 
-        if has_box:
-            cx = _js_round(bx + bw / 2.0)
-            for li, line in enumerate(lines):
-                cy = _js_round(by + py + li * lh + top_shift)
-                events.append(
-                    f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
-                    f"{{\\an8\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                    f"{escape_ass_text(line)}"
-                )
-        else:
-            joined = "\\N".join(escape_ass_text(ln) for ln in lines)
-            pos_tag = (
-                f"\\an5\\pos({_js_round(norm_x * video_w)},{_js_round(norm_y * video_h)})"
-                if has_norm_pos
-                else "\\an2"
-            )
-            margin_v = 0 if has_norm_pos else max(24, _js_round(video_h * 0.08))
-            if bg_en and not stroke_en:
+        for start, end, lines in page_spans:
+            if bg_en and has_box:
                 bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
-                pad_bord = max(4, _js_round(fs * 0.28))
                 events.append(
-                    f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
-                    f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
-                    f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
-                    f"{joined}"
+                    f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
+                    f"{{\\an7\\pos({bx},{by})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
+                    f"m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
                 )
+
+            if has_box:
+                cx = _js_round(bx + bw / 2.0)
+                for li, line in enumerate(lines):
+                    cy = _js_round(by + py + li * lh + top_shift)
+                    events.append(
+                        f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
+                        f"{{\\an8\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                        f"{escape_ass_text(line)}"
+                    )
             else:
-                events.append(
-                    f"Dialogue: 1,{start},{end},Default,,0,0,{margin_v},,"
-                    f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                    f"{joined}"
+                joined = "\\N".join(escape_ass_text(ln) for ln in lines)
+                pos_tag = (
+                    f"\\an5\\pos({_js_round(norm_x * video_w)},{_js_round(norm_y * video_h)})"
+                    if has_norm_pos
+                    else "\\an2"
                 )
+                margin_v = 0 if has_norm_pos else max(24, _js_round(video_h * 0.08))
+                if bg_en and not stroke_en:
+                    bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
+                    pad_bord = max(4, _js_round(fs * 0.28))
+                    events.append(
+                        f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
+                        f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
+                        f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
+                        f"{joined}"
+                    )
+                else:
+                    events.append(
+                        f"Dialogue: 1,{start},{end},Default,,0,0,{margin_v},,"
+                        f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                        f"{joined}"
+                    )
 
     return "\ufeff" + "\n".join(header + events) + "\n"
 

@@ -25,29 +25,71 @@ export function fmtVttTime(sec: number): string {
   return fmtSrtTime(sec).replace(',', '.');
 }
 
-export function wrapSubtitleLines(
+export function wrapSubtitlePages(
   text: string,
   wordsPerLine?: number,
   linesPerSegment?: number,
-): string[] {
+): string[][] {
   const raw = (text || '').trim();
   if (!raw) return [];
   if (raw.includes('||')) {
-    return raw
+    const dual = raw
       .split('||')
       .map((p) => p.trim())
       .filter(Boolean)
       .map((p) => `- ${p}`);
+    return dual.length > 0 ? [dual] : [];
   }
   const words = raw.replace(/\r?\n/g, ' ').trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const wpl = Math.max(1, Math.floor(wordsPerLine || 12));
   const lps = Math.max(1, Math.floor(linesPerSegment || 2));
-  const lines: string[] = [];
-  for (let i = 0; i < words.length && lines.length < lps; i += wpl) {
-    lines.push(words.slice(i, i + wpl).join(' '));
+  const allLines: string[] = [];
+  for (let i = 0; i < words.length; i += wpl) {
+    allLines.push(words.slice(i, i + wpl).join(' '));
   }
-  return lines;
+  const pages: string[][] = [];
+  for (let i = 0; i < allLines.length; i += lps) {
+    pages.push(allLines.slice(i, i + lps));
+  }
+  return pages;
+}
+
+export function getActiveSubtitlePage(
+  text: string,
+  startTime: number,
+  endTime: number,
+  currentTime: number,
+  wordsPerLine?: number,
+  linesPerSegment?: number,
+): string[] {
+  const pages = wrapSubtitlePages(text, wordsPerLine, linesPerSegment);
+  if (pages.length === 0) return [];
+  if (pages.length === 1) return pages[0];
+  const dur = Math.max(0.001, endTime - startTime);
+  const rel = Math.max(0, Math.min(dur, currentTime - startTime));
+  const weights = pages.map((page) =>
+    Math.max(1, page.reduce((acc, line) => acc + line.split(/\s+/).filter(Boolean).length, 0)),
+  );
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  let cursor = 0;
+  for (let i = 0; i < pages.length; i++) {
+    const slice = dur * (weights[i] / totalWeight);
+    if (rel < cursor + slice || i === pages.length - 1) {
+      return pages[i];
+    }
+    cursor += slice;
+  }
+  return pages[pages.length - 1];
+}
+
+export function wrapSubtitleLines(
+  text: string,
+  wordsPerLine?: number,
+  linesPerSegment?: number,
+): string[] {
+  const pages = wrapSubtitlePages(text, wordsPerLine, linesPerSegment);
+  return pages[0] || [];
 }
 
 export function exportSubtitlesText(

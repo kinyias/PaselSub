@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
-import { wrapSubtitleLines } from '../utils';
+import { getActiveSubtitlePage } from '../utils';
 import type { AspectRatioOption, MediaInfo, Segment, TaskProgressState } from '../types';
 
 interface PreviewCanvasProps {
@@ -427,8 +427,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       activeSegment.text ||
       ''
     ).trim();
-    return wrapSubtitleLines(raw, activeSegment.wordsPerLine, activeSegment.linesPerSegment);
-  }, [showSubtitles, activeSegment]);
+    return getActiveSubtitlePage(
+      raw,
+      activeSegment.startTime,
+      activeSegment.endTime,
+      currentTime,
+      activeSegment.wordsPerLine,
+      activeSegment.linesPerSegment,
+    );
+  }, [showSubtitles, activeSegment, currentTime]);
 
   useEffect(() => {
     const ff = activeSegment?.fontFamily;
