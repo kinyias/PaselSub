@@ -11,9 +11,11 @@ interface TimelinePanelProps {
   playbackRate: number;
   videoVolume: number;
   ttsVolume: number;
+  muteTts: boolean;
   selectedId: string | null;
   onTogglePlay: () => void;
   onToggleSubtitles: () => void;
+  onToggleMuteTts: () => void;
   onChangePlaybackRate: (v: number) => void;
   onChangeVideoVolume: (v: number) => void;
   onChangeTtsVolume: (v: number) => void;
@@ -36,9 +38,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   playbackRate,
   videoVolume,
   ttsVolume,
+  muteTts,
   selectedId,
   onTogglePlay,
   onToggleSubtitles,
+  onToggleMuteTts,
   onChangePlaybackRate,
   onChangeVideoVolume,
   onChangeTtsVolume,
@@ -54,7 +58,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [pxPerSec, setPxPerSec] = useState(44);
   const [height, setHeight] = useState(263);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
-  const [muteTts, setMuteTts] = useState(false);
   const scrubbingRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
@@ -370,7 +373,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               tabIndex={0}
               className={`tl-label-toggle${muteTts ? ' muted' : ''}`}
               title="Bật/tắt track TTS"
-              onClick={() => setMuteTts((v) => !v)}
+              onClick={onToggleMuteTts}
             >
               <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
                 {muteTts ? 'volume_off' : 'volume_up'}

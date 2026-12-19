@@ -56,6 +56,7 @@ export default function App() {
   const [globalVoiceRate, setGlobalVoiceRate] = useState(1.0);
   const [videoVolume, setVideoVolume] = useState(0.2);
   const [ttsVolume, setTtsVolume] = useState(2.5);
+  const [muteTts, setMuteTts] = useState(false);
   const [timingPlan, setTimingPlan] = useState<TimingPlan | null>(null);
 
   // Busy & progress state
@@ -212,9 +213,18 @@ export default function App() {
         setTimingPlan(null);
         setCurrentTime(0);
         if (proj.projectExists && proj.projectData && Array.isArray(proj.projectData.segments)) {
-          const loaded = proj.projectData.segments as Segment[];
+          const pd = proj.projectData as Record<string, unknown>;
+          const loaded = pd.segments as Segment[];
           setSegments(loaded);
           setSelectedId(loaded[0]?.id || null);
+          if (typeof pd.voiceId === 'string' && pd.voiceId) setVoiceId(pd.voiceId);
+          if (typeof pd.ttsSpeed === 'number') setTtsSpeed(pd.ttsSpeed);
+          if (pd.fitMode === 'natural_flow' || pd.fitMode === 'speed_up_tts' || pd.fitMode === 'stretch_video') {
+            setFitMode(pd.fitMode);
+          }
+          if (typeof pd.globalVoiceRate === 'number') setGlobalVoiceRate(pd.globalVoiceRate);
+          if (typeof pd.videoVolume === 'number') setVideoVolume(pd.videoVolume);
+          if (typeof pd.ttsVolume === 'number') setTtsVolume(pd.ttsVolume);
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
           setSegments([]);
@@ -261,6 +271,28 @@ export default function App() {
       message.error(err instanceof Error ? err.message : 'Lưu dự án thất bại');
     }
   };
+
+  // Auto-save project.json whenever segments or dubbing parameters change
+  useEffect(() => {
+    if (!videoPath || segments.length === 0) return;
+    const timer = window.setTimeout(() => {
+      api
+        .autoSaveProject(videoPath, {
+          videoPath,
+          segments,
+          voiceId,
+          ttsSpeed,
+          fitMode,
+          globalVoiceRate,
+          videoVolume,
+          ttsVolume,
+        })
+        .catch(() => {
+          // ignore transient autosave error
+        });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [videoPath, segments, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
   const handleExportSubs = async (format: 'srt' | 'vtt', lang: 'translation' | 'original') => {
     if (segments.length === 0) return;
@@ -1056,6 +1088,8 @@ export default function App() {
               isPlaying={isPlaying}
               showSubtitles={showSubtitles}
               videoVolume={videoVolume}
+              ttsVolume={ttsVolume}
+              muteTts={muteTts}
               playbackRate={playbackRate}
               aspectRatio={aspectRatio}
               onChangeAspectRatio={setAspectRatio}
@@ -1099,9 +1133,11 @@ export default function App() {
             playbackRate={playbackRate}
             videoVolume={videoVolume}
             ttsVolume={ttsVolume}
+            muteTts={muteTts}
             selectedId={selectedId}
             onTogglePlay={() => setPlayToggleSeq((n) => n + 1)}
             onToggleSubtitles={() => setShowSubtitles((v) => !v)}
+            onToggleMuteTts={() => setMuteTts((v) => !v)}
             onChangePlaybackRate={setPlaybackRate}
             onChangeVideoVolume={(v) => {
               setVideoVolume(v);

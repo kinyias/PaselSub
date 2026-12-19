@@ -10,6 +10,8 @@ interface PreviewCanvasProps {
   isPlaying: boolean;
   showSubtitles: boolean;
   videoVolume: number;
+  ttsVolume: number;
+  muteTts: boolean;
   playbackRate: number;
   aspectRatio: AspectRatioOption;
   onChangeAspectRatio: (ar: AspectRatioOption) => void;
@@ -38,8 +40,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   mediaInfo,
   segments,
   currentTime,
+  isPlaying,
   showSubtitles,
   videoVolume,
+  ttsVolume,
+  muteTts,
   playbackRate,
   aspectRatio,
   onChangeAspectRatio,
@@ -52,6 +57,25 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   playToggleSeq,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const videoGainRef = useRef<GainNode | null>(null);
+  const videoSourceBoundRef = useRef<HTMLVideoElement | null>(null);
+  const ttsGainRef = useRef<GainNode | null>(null);
+  const ttsSourceBoundRef = useRef<boolean>(false);
+  const activeTtsKeyRef = useRef<string | null>(null);
+
+  const segmentsRef = useRef<Segment[]>(segments);
+  const videoVolumeRef = useRef<number>(videoVolume);
+  const ttsVolumeRef = useRef<number>(ttsVolume);
+  const muteTtsRef = useRef<boolean>(muteTts);
+  const playbackRateRef = useRef<number>(playbackRate);
+  segmentsRef.current = segments;
+  videoVolumeRef.current = videoVolume;
+  ttsVolumeRef.current = ttsVolume;
+  muteTtsRef.current = muteTts;
+  playbackRateRef.current = playbackRate;
+
   const [zoom, setZoom] = useState(1);
   const [tool, setTool] = useState<'select' | 'hand'>('select');
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -63,31 +87,226 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     return segments.find((s) => currentTime >= s.startTime && currentTime <= s.endTime) || null;
   }, [segments, currentTime]);
 
+  const ensureAudioGraph = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const v = videoRef.current;
+      if (v && videoSourceBoundRef.current !== v) {
+        const src = ctx.createMediaElementSource(v);
+        const gain = ctx.createGain();
+        gain.gain.value = Math.max(0, videoVolumeRef.current);
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        v.volume = 1;
+        videoGainRef.current = gain;
+        videoSourceBoundRef.current = v;
+      }
+
+      const tts = ttsAudioRef.current;
+      if (tts && !ttsSourceBoundRef.current) {
+        const src = ctx.createMediaElementSource(tts);
+        const gain = ctx.createGain();
+        gain.gain.value = muteTtsRef.current ? 0 : Math.max(0, ttsVolumeRef.current);
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        tts.volume = 1;
+        ttsGainRef.current = gain;
+        ttsSourceBoundRef.current = true;
+      }
+    } catch {
+      // Fallback to native element volume clamping [0..1]
+    }
+  };
+
+  const applyVideoVolume = (vol: number) => {
+    const safeVol = Math.max(0, Number.isFinite(vol) ? vol : 0);
+    if (videoGainRef.current) {
+      videoGainRef.current.gain.value = safeVol;
+      if (videoRef.current) {
+        videoRef.current.volume = 1;
+        videoRef.current.muted = safeVol === 0;
+      }
+    } else if (videoRef.current) {
+      videoRef.current.volume = Math.min(1, safeVol);
+      videoRef.current.muted = safeVol === 0;
+    }
+  };
+
+  const applyTtsVolume = (vol: number, muted: boolean) => {
+    const safeVol = muted ? 0 : Math.max(0, Number.isFinite(vol) ? vol : 0);
+    if (ttsGainRef.current) {
+      ttsGainRef.current.gain.value = safeVol;
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.volume = 1;
+        ttsAudioRef.current.muted = safeVol === 0;
+      }
+    } else if (ttsAudioRef.current) {
+      ttsAudioRef.current.volume = Math.min(1, safeVol);
+      ttsAudioRef.current.muted = safeVol === 0;
+    }
+  };
+
+  const stopTtsPlayback = () => {
+    const tts = ttsAudioRef.current;
+    if (tts && !tts.paused) {
+      tts.pause();
+    }
+    activeTtsKeyRef.current = null;
+  };
+
+  const syncTtsToVideo = (t: number, playing: boolean) => {
+    const tts = ttsAudioRef.current;
+    if (!tts) return;
+    if (!playing || muteTtsRef.current || ttsVolumeRef.current <= 0) {
+      stopTtsPlayback();
+      return;
+    }
+
+    const active = segmentsRef.current.find((s) => {
+      if (!s.audioPath) return false;
+      const start = s.plannedStart ?? s.startTime;
+      const dur = s.audioDuration && s.audioDuration > 0 ? s.audioDuration : Math.max(0.2, s.endTime - s.startTime);
+      return t >= start && t < start + dur;
+    });
+
+    if (!active || !active.audioPath) {
+      stopTtsPlayback();
+      return;
+    }
+
+    const start = active.plannedStart ?? active.startTime;
+    const dur = active.audioDuration && active.audioDuration > 0 ? active.audioDuration : Math.max(0.2, active.endTime - active.startTime);
+    const key = `${active.id}::${active.audioPath}`;
+    const targetOffset = Math.max(0, Math.min(Math.max(0, dur - 0.02), t - start));
+    const targetRate = Math.max(0.5, Math.min(2.5, (active.audioTempo || 1) * playbackRateRef.current));
+
+    applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
+
+    if (activeTtsKeyRef.current !== key) {
+      activeTtsKeyRef.current = key;
+      const url = streamFileUrl(active.audioPath);
+      if (tts.src !== new URL(url, window.location.href).href) {
+        tts.src = url;
+      }
+      tts.playbackRate = targetRate;
+      const seekAndPlay = () => {
+        try {
+          tts.currentTime = targetOffset;
+        } catch {
+          // ignore if metadata not ready yet
+        }
+        tts.play().catch(() => {});
+      };
+      if (tts.readyState >= 1) {
+        seekAndPlay();
+      } else {
+        tts.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+        tts.load();
+      }
+      return;
+    }
+
+    if (Math.abs(tts.playbackRate - targetRate) > 0.01) {
+      tts.playbackRate = targetRate;
+    }
+    if (Math.abs(tts.currentTime - targetOffset) > 0.35) {
+      try {
+        tts.currentTime = targetOffset;
+      } catch {
+        // ignore
+      }
+    }
+    if (tts.paused && !tts.ended) {
+      tts.play().catch(() => {});
+    }
+  };
+
+  // Initialize hidden TTS audio element once
+  useEffect(() => {
+    const audio = new Audio();
+    audio.preload = 'auto';
+    ttsAudioRef.current = audio;
+    return () => {
+      audio.pause();
+      audio.src = '';
+      ttsAudioRef.current = null;
+      audioCtxRef.current?.close().catch(() => {});
+      audioCtxRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     if (!videoRef.current || !seekRequest) return;
     if (Number.isFinite(seekRequest.time)) {
-      videoRef.current.currentTime = Math.max(0, seekRequest.time);
+      const nextTime = Math.max(0, seekRequest.time);
+      videoRef.current.currentTime = nextTime;
+      syncTtsToVideo(nextTime, !videoRef.current.paused);
     }
   }, [seekRequest]);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!v || playToggleSeq === 0) return;
+    ensureAudioGraph();
+    applyVideoVolume(videoVolumeRef.current);
+    applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
     if (v.paused) v.play().catch(() => {});
     else v.pause();
   }, [playToggleSeq]);
 
   useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.volume = Math.max(0, Math.min(1, videoVolume));
-  }, [videoVolume]);
+    applyVideoVolume(videoVolume);
+  }, [videoVolume, videoPath]);
+
+  useEffect(() => {
+    applyTtsVolume(ttsVolume, muteTts);
+    if (muteTts || ttsVolume <= 0) {
+      stopTtsPlayback();
+    } else if (isPlaying && videoRef.current) {
+      syncTtsToVideo(videoRef.current.currentTime, true);
+    }
+  }, [ttsVolume, muteTts]);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     v.playbackRate = playbackRate;
+    if (isPlaying) {
+      syncTtsToVideo(v.currentTime, true);
+    }
   }, [playbackRate]);
+
+  // Reset TTS playback when video changes or stops
+  useEffect(() => {
+    if (!isPlaying) {
+      stopTtsPlayback();
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        onTimeUpdate(v.currentTime);
+        syncTtsToVideo(v.currentTime, true);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying]);
+
+  useEffect(() => {
+    stopTtsPlayback();
+  }, [videoPath]);
 
   const subText =
     showSubtitles && activeSegment
@@ -348,14 +567,39 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 onClick={() => {
                   const v = videoRef.current;
                   if (!v || tool === 'hand') return;
+                  ensureAudioGraph();
+                  applyVideoVolume(videoVolumeRef.current);
+                  applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
                   if (v.paused) v.play().catch(() => {});
                   else v.pause();
                 }}
-                onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime)}
-                onPlay={() => onPlayStateChange(true)}
-                onPause={() => onPlayStateChange(false)}
-                onEnded={() => onPlayStateChange(false)}
+                onTimeUpdate={(e) => {
+                  const t = e.currentTarget.currentTime;
+                  onTimeUpdate(t);
+                  if (!e.currentTarget.paused) {
+                    syncTtsToVideo(t, true);
+                  }
+                }}
+                onPlay={() => {
+                  ensureAudioGraph();
+                  applyVideoVolume(videoVolumeRef.current);
+                  applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
+                  onPlayStateChange(true);
+                  if (videoRef.current) {
+                    syncTtsToVideo(videoRef.current.currentTime, true);
+                  }
+                }}
+                onPause={() => {
+                  stopTtsPlayback();
+                  onPlayStateChange(false);
+                }}
+                onEnded={() => {
+                  stopTtsPlayback();
+                  onPlayStateChange(false);
+                }}
                 onLoadedMetadata={(e) => {
+                  applyVideoVolume(videoVolumeRef.current);
+                  e.currentTarget.playbackRate = playbackRateRef.current;
                   if (Number.isFinite(e.currentTarget.duration)) {
                     onDurationDetected(e.currentTarget.duration);
                   }
