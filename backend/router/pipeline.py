@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from core.action_runner import ActionCancelledError, ActionError, cancel_action, run_action
+from core.ws_manager import ws_manager
 from router.export import (
     FRONTEND_DIR,
     _EXPORT_ERROR_STATUS,
@@ -74,6 +75,7 @@ class PipelineRequest(BaseModel):
     allowInfeasible: Optional[bool] = True
 
     # 5. Export
+    skipExport: Optional[bool] = False
     burnSubtitles: Optional[bool] = True
     burnOverlays: Optional[bool] = True
     videoVolume: Optional[float] = 0.2
@@ -114,6 +116,20 @@ def _update_pipeline_status(op_id: str, stage: str, message: str, percent: int) 
             "percent": percent,
             "updatedAt": time.time(),
         }
+        try:
+            ws_manager.broadcast_json_sync(
+                {
+                    "type": "progress",
+                    "op": "pipeline",
+                    "opId": op_id,
+                    "stage": stage,
+                    "message": message,
+                    "pct": percent,
+                    "percent": percent,
+                }
+            )
+        except Exception:
+            pass
 
 
 def _is_vieneu_voice(voice_id: str) -> bool:
@@ -154,6 +170,20 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
     _update_pipeline_status(op_id, "init", "Khởi tạo tác vụ lồng tiếng...", 5)
 
     segments: List[Dict[str, Any]] = []
+    used_vieneu = False
+
+    def _pipe_log(msg: str) -> None:
+        try:
+            ws_manager.broadcast_log_sync(op_id, msg)
+        except Exception:
+            pass
+
+    def _pipe_event(payload: Dict[str, Any]) -> None:
+        try:
+            ws_manager.broadcast_json_sync(payload)
+        except Exception:
+            pass
+
     try:
         # STAGE 1: Transcribe
         initial_segments = req.get("initialSegments") or []
@@ -182,6 +212,8 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     "opId": op_id,
                 },
                 settings=settings,
+                on_log=_pipe_log,
+                on_event=_pipe_event,
             )
             segments = [
                 {
@@ -204,11 +236,20 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         target_lang = req.get("targetLang") or settings.get("translateTargetLang") or "vi"
         source_lang = req.get("sourceLang") or settings.get("translateSourceLang") or "auto"
         preset = req.get("preset") or settings.get("translatePromptPreset") or "default"
-        provider = req.get("provider") or settings.get("translateProvider") or "custom"
-        model = req.get("model") or (settings.get("customModel") if provider == "custom" else settings.get("deepseekModel")) or "deepseek-v4-flash"
+        provider = str(req.get("provider") or settings.get("translateProvider") or "custom").lower()
+        model_key_map = {
+            "custom": "customModel",
+            "deepseek": "deepseekModel",
+            "gemini": "geminiModel",
+            "openai": "chatgptModel",
+            "grok": "grokModel",
+            "groq": "groqModel",
+        }
+        model_key = model_key_map.get(provider, "deepseekModel")
+        model = req.get("model") or settings.get(model_key) or settings.get("deepseekModel") or "deepseek-v4-flash"
         parallel_jobs = int(req.get("parallelJobs") or settings.get("translateParallelJobs") or 1)
 
-        _update_pipeline_status(op_id, "translate", f"Đang dịch {len(segments)} câu sang '{target_lang}'...", 35)
+        _update_pipeline_status(op_id, "translate", f"Translating {len(segments)} segments...", 35)
         translate_data: Dict[str, Any] = {
             "segments": segments,
             "targetLang": target_lang,
@@ -227,7 +268,13 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         if req.get("polish") is not None:
             translate_data["polish"] = req.get("polish")
 
-        translate_res = await run_action(action="translate-segments", data=translate_data, settings=settings)
+        translate_res = await run_action(
+            action="translate-segments",
+            data=translate_data,
+            settings=settings,
+            on_log=_pipe_log,
+            on_event=_pipe_event,
+        )
         if isinstance(translate_res, dict):
             translations = translate_res.get("translations") or []
             ids = translate_res.get("ids") or []
@@ -246,6 +293,9 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         _update_pipeline_status(op_id, "tts", f"Đang tổng hợp giọng nói ({raw_voice})...", 55)
 
         if _is_vieneu_voice(raw_voice):
+            used_vieneu = True
+            if op_id in ACTIVE_PIPELINES:
+                ACTIVE_PIPELINES[op_id]["ttsEngine"] = "vieneu"
             voice_id = normalize_voice_id(raw_voice, "Ngọc Huyền")
             tts_items = [
                 {
@@ -267,7 +317,10 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     seg["audioPath"] = r.get("outputPath")
                     seg["audioDuration"] = float(r.get("durationSeconds") or 0.0)
         else:
+            if op_id in ACTIVE_PIPELINES:
+                ACTIVE_PIPELINES[op_id]["ttsEngine"] = "builtin"
             voice_id = raw_voice
+            total_segs = len(segments)
             for idx, seg in enumerate(segments):
                 sid = str(seg.get("id") or (idx + 1))
                 spoken = str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or "."
@@ -282,6 +335,18 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                         seg["audioPath"] = dest_mp3
                 except Exception as exc:
                     logger.warning("[Pipeline %s] TTS failed for segment %s: %s", op_id, sid, exc)
+                if total_segs > 0:
+                    try:
+                        await ws_manager.broadcast_op_progress(
+                            "tts-batch",
+                            op_id,
+                            done=idx + 1,
+                            total=total_segs,
+                            pct=round(((idx + 1) / total_segs) * 100.0, 1),
+                            stage="tts",
+                        )
+                    except Exception:
+                        pass
 
         # STAGE 4: Compute Timing Plan
         voice_rate = float(req.get("voiceRate") or req.get("globalVoiceRate") or 1.0)
@@ -303,6 +368,22 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
             },
             settings=settings,
         )
+
+        if req.get("skipExport"):
+            _update_pipeline_status(op_id, "done", "Đã hoàn tất nhận dạng, dịch và tạo giọng TTS!", 100)
+            return {
+                "success": True,
+                "opId": op_id,
+                "sourceVideo": norm_video_path,
+                "outputFilePath": "",
+                "sizeBytes": 0,
+                "message": "Dubbing pipeline completed (export skipped)",
+                "videoDuration": media_duration,
+                "segmentsCount": len(segments),
+                "timingPlan": timing_plan,
+                "segments": segments,
+                "cancelled": False,
+            }
 
         # STAGE 5: Export Video
         _update_pipeline_status(op_id, "export", f"Đang xuất video hoàn chỉnh ({output_file_path})...", 85)
@@ -342,6 +423,8 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                 "background": req.get("background"),
             },
             settings=settings,
+            on_log=_pipe_log,
+            on_event=_pipe_event,
         )
 
         final_output = (export_res.get("outputFilePath") if isinstance(export_res, dict) else None) or output_file_path
@@ -362,22 +445,26 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         }
     except ActionCancelledError:
         _remove_partial_output(output_file_path)
-        cancel_tts_op(op_id)
+        if used_vieneu:
+            cancel_tts_op(op_id)
         _update_pipeline_status(op_id, "cancelled", "Tác vụ đã bị hủy", 0)
         return {"success": False, "cancelled": True, "opId": op_id, "outputFilePath": output_file_path}
     except ActionError as exc:
         _remove_partial_output(output_file_path)
-        cancel_tts_op(op_id)
+        if used_vieneu:
+            cancel_tts_op(op_id)
         _update_pipeline_status(op_id, "error", f"Lỗi: {exc.message}", 0)
         code_status = _EXPORT_ERROR_STATUS.get(exc.code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         raise HTTPException(status_code=code_status, detail=_export_error_body(exc.code, exc.message, exc.details))
     except HTTPException:
         _remove_partial_output(output_file_path)
-        cancel_tts_op(op_id)
+        if used_vieneu:
+            cancel_tts_op(op_id)
         raise
     except Exception as exc:
         _remove_partial_output(output_file_path)
-        cancel_tts_op(op_id)
+        if used_vieneu:
+            cancel_tts_op(op_id)
         _update_pipeline_status(op_id, "error", f"Lỗi không xác định: {exc}", 0)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -392,7 +479,8 @@ async def api_cancel_pipeline(body: Union[CancelPipelineRequest, Dict[str, Any]]
     cancelled = False
     if op_id:
         cancelled = cancel_action(op_id)
-        cancel_tts_op(op_id)
+        if (ACTIVE_PIPELINES.get(op_id) or {}).get("ttsEngine") == "vieneu":
+            cancel_tts_op(op_id)
         _update_pipeline_status(op_id, "cancelled", "Yêu cầu hủy đã được tiếp nhận.", 0)
     return {"status": "cancelled", "opId": op_id, "actionCancelled": cancelled}
 

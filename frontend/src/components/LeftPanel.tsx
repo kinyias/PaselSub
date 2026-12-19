@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Progress } from 'antd';
 import type { AppSettings, TimingPlan, VoiceItem } from '../types';
 import { ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
 
@@ -101,8 +100,6 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   globalVoiceRate,
   timingPlan,
   busyOp,
-  progressPct,
-  progressLabel,
   providerModelsMap,
   fetchingModels,
   onUpdateSetting,
@@ -724,34 +721,6 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               {busyOp === 'tts' ? 'Hủy tạo giọng' : 'Tạo giọng cho tất cả'}
             </button>
           </>
-        )}
-
-        {/* Live Progress Banner */}
-        {isBusy && (
-          <div
-            style={{
-              padding: '8px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--acc-brd)',
-              background: 'var(--acc-dim)',
-            }}
-          >
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <span style={{ color: 'var(--acc)', fontWeight: 600 }}>
-                {progressLabel || `Đang xử lý (${busyOp})...`}
-              </span>
-              <span style={{ fontFamily: 'var(--mono)', color: 'var(--ink-2)' }}>
-                {Math.round(progressPct)}%
-              </span>
-            </div>
-            <Progress
-              percent={Math.round(progressPct)}
-              showInfo={false}
-              size="small"
-              strokeColor="#e2b451"
-              trailColor="#262624"
-            />
-          </div>
         )}
       </div>
 

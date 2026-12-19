@@ -19,6 +19,7 @@ import type {
   LogEntry,
   MediaInfo,
   Segment,
+  TaskProgressState,
   TimingPlan,
   ViewMode,
   VoiceItem,
@@ -65,6 +66,8 @@ export default function App() {
   const activeOpIdRef = useRef<string>('');
   const [progressPct, setProgressPct] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
+  const [taskProgress, setTaskProgress] = useState<TaskProgressState | null>(null);
+  const taskHideTimerRef = useRef<number | null>(null);
   const [exportProgress, setExportProgress] = useState<{
     pct: number;
     stage: string;
@@ -99,10 +102,51 @@ export default function App() {
     ]);
   }, []);
 
+  const clearTaskHideTimer = useCallback(() => {
+    if (taskHideTimerRef.current !== null) {
+      window.clearTimeout(taskHideTimerRef.current);
+      taskHideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDismissTaskProgress = useCallback(
+    (delayMs = 4000) => {
+      clearTaskHideTimer();
+      taskHideTimerRef.current = window.setTimeout(() => {
+        setTaskProgress(null);
+        taskHideTimerRef.current = null;
+      }, delayMs);
+    },
+    [clearTaskHideTimer],
+  );
+
+  useEffect(() => clearTaskHideTimer, [clearTaskHideTimer]);
+
   const handleWsEvent = useCallback(
     (evt: WsEvent) => {
       if (evt.type === 'log' && evt.message) {
         appendLog(evt.message, 'info', evt.opId);
+        const cleanMsg = evt.message.replace(/^\[(?:Transcribe|Translate|Pipeline)\]\s*/i, '').trim();
+        if (cleanMsg) {
+          const chunkMatch = cleanMsg.match(/Translating chunk\s+(\d+\/\d+)(?:\s*\((\d+)\s*segments?\))?/i);
+          setTaskProgress((prev) => {
+            if (!prev || prev.status !== 'running') return prev;
+            if (evt.opId && activeOpIdRef.current && evt.opId !== activeOpIdRef.current) return prev;
+            if (chunkMatch) {
+              const stepBadge = chunkMatch[2] ? `${chunkMatch[1]} · ${chunkMatch[2]} câu` : chunkMatch[1];
+              return {
+                ...prev,
+                detail: cleanMsg,
+                steps: prev.steps.map((s) =>
+                  s.id === 'translate'
+                    ? { ...s, status: 'active', detail: stepBadge }
+                    : s,
+                ),
+              };
+            }
+            return { ...prev, detail: cleanMsg };
+          });
+        }
       } else if (evt.type === 'error' && evt.message) {
         appendLog(evt.message, 'error', evt.opId);
       } else if (evt.type === 'export_finished') {
@@ -126,6 +170,277 @@ export default function App() {
           setProgressLabel(String(evt.message));
         } else if (evt.stage) {
           setProgressLabel(String(evt.stage));
+        }
+
+        // Real-time step-by-step updates for STT / AI Translation / Pipeline HUD
+        const updatePipelineStep = (
+          prev: TaskProgressState,
+          stepId: string,
+          opts: { detail?: string; stepDetail?: string; nextPct?: number; markDone?: boolean },
+        ): TaskProgressState => {
+          const idx = prev.steps.findIndex((s) => s.id === stepId);
+          if (idx < 0) return prev;
+          return {
+            ...prev,
+            pct:
+              opts.nextPct !== undefined
+                ? Math.min(99, Math.max(prev.pct, opts.nextPct))
+                : prev.pct,
+            detail: opts.detail ?? prev.detail,
+            steps: prev.steps.map((s, i) => {
+              if (i < idx) return { ...s, status: 'done' };
+              if (i === idx) {
+                return {
+                  ...s,
+                  status: opts.markDone ? 'done' : 'active',
+                  detail: opts.stepDetail ?? s.detail,
+                };
+              }
+              return { ...s, status: 'pending' };
+            }),
+          };
+        };
+
+        if (evt.op === 'transcribe') {
+          const stage = String(evt.stage || '');
+          const engineRaw = String(evt.engine || '').toLowerCase();
+          const engineName =
+            engineRaw === 'bcut'
+              ? 'BCut'
+              : engineRaw === 'capcut'
+                ? 'CapCut'
+                : engineRaw === 'groq'
+                  ? 'Groq'
+                  : engineRaw
+                    ? engineRaw.toUpperCase()
+                    : '';
+          const done = typeof evt.done === 'number' ? evt.done : undefined;
+          const total = typeof evt.total === 'number' ? evt.total : undefined;
+          setTaskProgress((prev) => {
+            if (!prev) return prev;
+            if (prev.op === 'pipeline') {
+              if (stage === 'denoise') {
+                return updatePipelineStep(prev, 'denoise', {
+                  nextPct: 10,
+                  detail: 'Đang tách âm & lọc nhiễu audio...',
+                });
+              }
+              if (stage === 'asr') {
+                const chunkText = done !== undefined && total ? `${done}/${total}` : '';
+                const stepDetail = [engineName, chunkText].filter(Boolean).join(' · ') || undefined;
+                const subPct =
+                  done !== undefined && total && total > 0
+                    ? Math.round(15 + (done / total) * 18)
+                    : 20;
+                return updatePipelineStep(prev, 'asr', {
+                  nextPct: subPct,
+                  stepDetail,
+                  detail: stepDetail
+                    ? `Đang nhận dạng qua ${stepDetail}...`
+                    : 'Đang nhận dạng giọng nói...',
+                });
+              }
+              if (stage === 'done') {
+                const segCount = typeof evt.segments === 'number' ? evt.segments : undefined;
+                return updatePipelineStep(prev, 'asr', {
+                  nextPct: 34,
+                  markDone: true,
+                  stepDetail: segCount !== undefined ? `${segCount} câu` : undefined,
+                  detail: segCount !== undefined ? `Đã tách ${segCount} câu phụ đề` : prev.detail,
+                });
+              }
+              return prev;
+            }
+            if (prev.op !== 'transcribe') return prev;
+            if (stage === 'denoise') {
+              return {
+                ...prev,
+                pct: Math.max(prev.pct, 22),
+                detail: 'Đang tách âm & lọc nhiễu audio...',
+                steps: prev.steps.map((s) =>
+                  s.id === 'denoise'
+                    ? { ...s, status: 'active' }
+                    : s.id === 'asr' || s.id === 'done'
+                      ? { ...s, status: 'pending' }
+                      : s,
+                ),
+              };
+            }
+            if (stage === 'asr') {
+              const chunkText = done !== undefined && total ? `${done}/${total}` : '';
+              const detailText = [engineName, chunkText].filter(Boolean).join(' · ');
+              const nextPct =
+                done !== undefined && total && total > 0
+                  ? Math.round(35 + (done / total) * 55)
+                  : Math.max(prev.pct, 48);
+              return {
+                ...prev,
+                pct: Math.min(92, nextPct),
+                detail: detailText
+                  ? `Đang nhận dạng qua ${detailText}...`
+                  : 'Đang nhận dạng giọng nói...',
+                steps: prev.steps.map((s) =>
+                  s.id === 'denoise'
+                    ? { ...s, status: 'done' }
+                    : s.id === 'asr'
+                      ? { ...s, status: 'active', detail: detailText || s.detail }
+                      : s,
+                ),
+              };
+            }
+            if (stage === 'done') {
+              const segCount = typeof evt.segments === 'number' ? evt.segments : undefined;
+              return {
+                ...prev,
+                pct: 96,
+                detail: segCount !== undefined ? `Đã tách ${segCount} câu phụ đề` : prev.detail,
+                steps: prev.steps.map((s) =>
+                  s.id === 'denoise' || s.id === 'asr'
+                    ? { ...s, status: 'done' }
+                    : s.id === 'done'
+                      ? {
+                          ...s,
+                          status: 'active',
+                          detail: segCount !== undefined ? `${segCount} câu` : s.detail,
+                        }
+                      : s,
+                ),
+              };
+            }
+            return prev;
+          });
+        } else if (evt.op === 'translate') {
+          const stage = String(evt.stage || '');
+          const done = typeof evt.done === 'number' ? evt.done : undefined;
+          const total = typeof evt.total === 'number' ? evt.total : undefined;
+          setTaskProgress((prev) => {
+            if (!prev) return prev;
+            if (prev.op === 'pipeline') {
+              const keepChunkDetail = prev.detail && /Translating chunk/i.test(prev.detail) ? prev.detail : undefined;
+              if (done !== undefined && total && total > 0) {
+                const stepDetail = `${done}/${total}`;
+                const subPct = Math.round(35 + (done / total) * 18);
+                return updatePipelineStep(prev, 'translate', {
+                  nextPct: subPct,
+                  stepDetail,
+                  detail: keepChunkDetail || `Translating chunk ${stepDetail}...`,
+                });
+              }
+              return updatePipelineStep(prev, 'translate', {
+                nextPct: 35,
+                detail: keepChunkDetail || (evt.message ? String(evt.message) : 'Translating...'),
+              });
+            }
+            if (prev.op !== 'translate') return prev;
+            if (stage === 'condense') {
+              const detailText = done !== undefined && total ? `${done}/${total}` : '';
+              return {
+                ...prev,
+                pct: Math.max(prev.pct, 94),
+                detail: detailText ? `Đang rút gọn câu (${detailText})...` : 'Đang rút gọn câu...',
+                steps: prev.steps.map((s) =>
+                  s.id === 'prepare' || s.id === 'translate'
+                    ? { ...s, status: 'done' }
+                    : s.id === 'done'
+                      ? { ...s, status: 'active', detail: detailText || s.detail }
+                      : s,
+                ),
+              };
+            }
+            if (done !== undefined && total && total > 0) {
+              const nextPct = Math.round(18 + (done / total) * 74);
+              const detailText = `${done}/${total}`;
+              const keepChunkDetail = prev.detail && /Translating chunk/i.test(prev.detail) ? prev.detail : undefined;
+              return {
+                ...prev,
+                pct: Math.min(94, Math.max(prev.pct, nextPct)),
+                detail: keepChunkDetail || `Translating chunk ${detailText}...`,
+                steps: prev.steps.map((s) =>
+                  s.id === 'prepare'
+                    ? { ...s, status: 'done' }
+                    : s.id === 'translate'
+                      ? { ...s, status: 'active', detail: detailText }
+                      : s,
+                ),
+              };
+            }
+            return prev;
+          });
+        } else if (evt.op === 'tts-batch' || evt.op === 'tts') {
+          const done = typeof evt.done === 'number' ? evt.done : undefined;
+          const total = typeof evt.total === 'number' ? evt.total : undefined;
+          setTaskProgress((prev) => {
+            if (!prev || prev.op !== 'pipeline') return prev;
+            const stepDetail = done !== undefined && total ? `${done}/${total}` : undefined;
+            const subPct =
+              done !== undefined && total && total > 0
+                ? Math.round(55 + (done / total) * 20)
+                : Number.isFinite(pct) && pct > 0
+                  ? Math.round(55 + (pct / 100) * 20)
+                  : 58;
+            return updatePipelineStep(prev, 'tts', {
+              nextPct: subPct,
+              stepDetail,
+              detail: evt.message
+                ? String(evt.message)
+                : stepDetail
+                  ? `Đang tạo giọng TTS (${stepDetail})...`
+                  : 'Đang tạo giọng đọc TTS...',
+            });
+          });
+        } else if (evt.op === 'export') {
+          setTaskProgress((prev) => {
+            if (!prev || prev.op !== 'pipeline') return prev;
+            const subPct =
+              Number.isFinite(pct) && pct > 0 ? Math.round(85 + (pct / 100) * 14) : 85;
+            return updatePipelineStep(prev, 'export', {
+              nextPct: subPct,
+              stepDetail: Number.isFinite(pct) && pct > 0 ? `${Math.round(pct)}%` : undefined,
+              detail: evt.message
+                ? String(evt.message)
+                : evt.stage
+                  ? `Đang xuất video (${String(evt.stage)})...`
+                  : 'Đang xuất video...',
+            });
+          });
+        } else if (evt.op === 'pipeline') {
+          const stage = String(evt.stage || '');
+          const stageToStep: Record<string, string> = {
+            init: 'denoise',
+            denoise: 'denoise',
+            transcribe: 'asr',
+            asr: 'asr',
+            translate: 'translate',
+            tts: 'tts',
+            timing_plan: 'export',
+            export: 'export',
+          };
+          setTaskProgress((prev) => {
+            if (!prev || prev.op !== 'pipeline') return prev;
+            if (stage === 'done') {
+              return {
+                ...prev,
+                status: 'done',
+                pct: 100,
+                detail: evt.message ? String(evt.message) : 'Quy trình lồng tiếng hoàn tất!',
+                steps: prev.steps.map((s) => ({ ...s, status: 'done' })),
+              };
+            }
+            if (stage === 'error') {
+              return {
+                ...prev,
+                status: 'error',
+                detail: evt.message ? String(evt.message) : 'Pipeline gặp lỗi',
+                steps: prev.steps.map((s) => (s.status === 'active' ? { ...s, status: 'error' } : s)),
+              };
+            }
+            const targetStep = stageToStep[stage];
+            if (!targetStep) return prev;
+            return updatePipelineStep(prev, targetStep, {
+              nextPct: Number.isFinite(pct) && pct > 0 ? pct : undefined,
+              detail: evt.message ? String(evt.message) : prev.detail,
+            });
+          });
         }
         // Apply streaming TTS batch results
         if (evt.op === 'tts-batch' && Array.isArray(evt.results)) {
@@ -383,9 +698,23 @@ export default function App() {
     if (!videoPath) return;
     const opId = uid('asr');
     activeOpIdRef.current = opId;
+    clearTaskHideTimer();
     setBusyOp('transcribe');
     setProgressPct(5);
     setProgressLabel('Đang tách âm & nhận dạng...');
+    const engineLabel = String(settings.transcribeEngine || 'auto').toUpperCase();
+    setTaskProgress({
+      op: 'transcribe',
+      title: 'Nhận dạng giọng nói',
+      status: 'running',
+      pct: 10,
+      detail: 'Đang tách âm & lọc nhiễu audio...',
+      steps: [
+        { id: 'denoise', label: 'Tách & lọc âm thanh', status: 'active' },
+        { id: 'asr', label: 'Nhận dạng giọng nói', status: 'pending', detail: engineLabel },
+        { id: 'done', label: 'Hoàn tất phụ đề', status: 'pending' },
+      ],
+    });
     try {
       const res = await api.transcribeVideo({
         videoPath,
@@ -403,9 +732,38 @@ export default function App() {
       }));
       setSegments(norm);
       setSelectedId(norm[0]?.id || null);
+      setTaskProgress((prev) =>
+        prev && prev.op === 'transcribe'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: `Hoàn tất ${norm.length} câu phụ đề`,
+              steps: prev.steps.map((s) => ({
+                ...s,
+                status: 'done',
+                detail: s.id === 'done' ? `${norm.length} câu` : s.detail,
+              })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4000);
       message.success(`Nhận dạng xong ${norm.length} câu phụ đề.`);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Nhận dạng thất bại');
+      const errMsg = err instanceof Error ? err.message : 'Nhận dạng thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'transcribe'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: errMsg,
+              steps: prev.steps.map((s) =>
+                s.status === 'active' ? { ...s, status: 'error' } : s,
+              ),
+            }
+          : prev,
+      );
+      message.error(errMsg);
     } finally {
       setBusyOp(null);
       setProgressPct(0);
@@ -453,6 +811,7 @@ export default function App() {
     if (segments.length === 0) return;
     const opId = uid('tr');
     activeOpIdRef.current = opId;
+    clearTaskHideTimer();
     setBusyOp('translate');
     setProgressPct(5);
     setProgressLabel('Đang dịch phụ đề...');
@@ -466,6 +825,18 @@ export default function App() {
       groq: 'groqModel',
     };
     const model = String(settings[fieldByProvider[provider] || 'deepseekModel'] || '');
+    setTaskProgress({
+      op: 'translate',
+      title: 'Dịch thuật AI',
+      status: 'running',
+      pct: 10,
+      detail: `Đang chuẩn bị ngữ cảnh (${segments.length} câu)...`,
+      steps: [
+        { id: 'prepare', label: 'Chuẩn bị ngữ cảnh', status: 'active', detail: `${segments.length} câu` },
+        { id: 'translate', label: 'Dịch thuật AI', status: 'pending', detail: provider.toUpperCase() },
+        { id: 'done', label: 'Áp dụng bản dịch', status: 'pending' },
+      ],
+    });
     try {
       const res = await api.translateSegments({
         segments,
@@ -496,9 +867,38 @@ export default function App() {
           };
         }),
       );
+      setTaskProgress((prev) =>
+        prev && prev.op === 'translate'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: `Đã dịch xong ${translations.length || segments.length} câu`,
+              steps: prev.steps.map((s) => ({
+                ...s,
+                status: 'done',
+                detail: s.id === 'done' ? `${translations.length || segments.length} câu` : s.detail,
+              })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4000);
       message.success('Đã dịch xong phụ đề.');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Dịch thất bại');
+      const errMsg = err instanceof Error ? err.message : 'Dịch thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'translate'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: errMsg,
+              steps: prev.steps.map((s) =>
+                s.status === 'active' ? { ...s, status: 'error' } : s,
+              ),
+            }
+          : prev,
+      );
+      message.error(errMsg);
     } finally {
       setBusyOp(null);
       setProgressPct(0);
@@ -653,6 +1053,19 @@ export default function App() {
     }
   };
 
+  const getModelForProvider = (providerName?: string) => {
+    const p = String(providerName || settings.translateProvider || 'custom').toLowerCase();
+    const fieldByProvider: Record<string, keyof AppSettings> = {
+      custom: 'customModel',
+      deepseek: 'deepseekModel',
+      gemini: 'geminiModel',
+      openai: 'chatgptModel',
+      grok: 'grokModel',
+      groq: 'groqModel',
+    };
+    return String(settings[fieldByProvider[p] || 'deepseekModel'] || '');
+  };
+
   const handleCondenseLines = async () => {
     const items = segments
       .filter((s) => (s.translation || '').trim())
@@ -674,7 +1087,7 @@ export default function App() {
         items,
         targetLang: settings.translateTargetLang || 'vi',
         provider: settings.translateProvider,
-        model: settings.translateProvider === 'custom' ? settings.customModel : settings.deepseekModel,
+        model: getModelForProvider(settings.translateProvider),
       });
       let changed = 0;
       setSegments((prev) =>
@@ -758,9 +1171,23 @@ export default function App() {
     if (!videoPath) return;
     const opId = uid('pipe');
     activeOpIdRef.current = opId;
+    clearTaskHideTimer();
     setBusyOp('pipeline');
     setProgressPct(5);
     setProgressLabel('Đang chạy pipeline toàn trình...');
+    setTaskProgress({
+      op: 'pipeline',
+      title: 'Xử lý video',
+      status: 'running',
+      pct: 5,
+      detail: 'Đang khởi chạy pipeline toàn trình...',
+      steps: [
+        { id: 'denoise', label: 'Tách & lọc âm thanh', status: 'active' },
+        { id: 'asr', label: 'Nhận dạng giọng nói', status: 'pending' },
+        { id: 'translate', label: 'Dịch thuật AI', status: 'pending' },
+        { id: 'tts', label: 'Tạo giọng đọc TTS', status: 'pending' },
+      ],
+    });
     try {
       const res = await api.runPipeline({
         opId,
@@ -770,7 +1197,7 @@ export default function App() {
         transcribeEngine: settings.transcribeEngine || 'auto',
         preset: settings.translatePromptPreset || 'default',
         provider: settings.translateProvider || 'custom',
-        model: settings.translateProvider === 'custom' ? settings.customModel : settings.deepseekModel,
+        model: getModelForProvider(settings.translateProvider),
         parallelJobs: settings.translateParallelJobs || 6,
         voiceId,
         ttsSpeed,
@@ -778,16 +1205,46 @@ export default function App() {
         voiceRate: globalVoiceRate,
         videoVolume,
         ttsVolume,
+        skipExport: true,
         initialSegments: segments.length > 0 ? segments : undefined,
       });
       if (Array.isArray(res.segments)) setSegments(res.segments);
       if (res.timingPlan) setTimingPlan(res.timingPlan);
+      setTaskProgress((prev) =>
+        prev && prev.op === 'pipeline'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: res.outputFilePath
+                ? 'Đã hoàn tất xuất video'
+                : 'Đã hoàn tất tạo giọng TTS',
+              steps: prev.steps.map((s) => ({ ...s, status: 'done' })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4500);
       if (res.outputFilePath) {
         setLastExportedPath(res.outputFilePath);
         message.success(`Hoàn tất! File xuất: ${res.outputFilePath}`);
+      } else {
+        message.success('Đã hoàn tất nhận dạng, dịch và tạo giọng TTS!');
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Pipeline thất bại');
+      const errMsg = err instanceof Error ? err.message : 'Pipeline thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'pipeline'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: errMsg,
+              steps: prev.steps.map((s) =>
+                s.status === 'active' ? { ...s, status: 'error' } : s,
+              ),
+            }
+          : prev,
+      );
+      message.error(errMsg);
     } finally {
       setBusyOp(null);
       setProgressPct(0);
@@ -804,6 +1261,8 @@ export default function App() {
     else if (busyOp === 'tts') await api.cancelTts(opId).catch(() => {});
     else if (busyOp === 'export') await api.cancelExport(opId).catch(() => {});
     else if (busyOp === 'pipeline') await api.cancelPipeline(opId).catch(() => {});
+    clearTaskHideTimer();
+    setTaskProgress(null);
     setBusyOp(null);
   };
 
@@ -1167,6 +1626,11 @@ export default function App() {
               onAddSegmentAtCurrent={() => addSegmentAt(currentTime)}
               onUpdateSubtitlePosition={(subX, subY) => {
                 setSegments((prev) => prev.map((s) => ({ ...s, subX, subY })));
+              }}
+              taskProgress={taskProgress}
+              onDismissTaskProgress={() => {
+                clearTaskHideTimer();
+                setTaskProgress(null);
               }}
               seekRequest={seekRequest}
               playToggleSeq={playToggleSeq}

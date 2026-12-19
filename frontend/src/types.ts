@@ -156,4 +156,22 @@ export interface LogEntry {
   level: 'info' | 'error' | 'success';
 }
 
+export type TaskStepStatus = 'pending' | 'active' | 'done' | 'error';
+
+export interface TaskStepItem {
+  id: string;
+  label: string;
+  status: TaskStepStatus;
+  detail?: string;
+}
+
+export interface TaskProgressState {
+  op: 'transcribe' | 'translate' | 'pipeline';
+  title: string;
+  status: 'running' | 'done' | 'error';
+  pct: number;
+  detail?: string;
+  steps: TaskStepItem[];
+}
+
 export type AspectRatioOption = 'original' | '16:9' | '9:16' | '1:1' | '4:5';

@@ -337,7 +337,15 @@ class DeepSeekTranslator:
                 if status is None and resp_obj is not None:
                     status = getattr(resp_obj, "status", None)
                 if on_status:
-                    detail = str(err)[:200]
+                    body_snippet = ""
+                    if resp_obj is not None:
+                        try:
+                            raw_text = getattr(resp_obj, "text", "") or ""
+                            if raw_text:
+                                body_snippet = f" | body={raw_text[:280].replace(chr(10), ' ')}"
+                        except Exception:
+                            body_snippet = ""
+                    detail = f"{str(err)[:200]}{body_snippet}"
                     tag = f" [HTTP {status}]" if status else ""
                     on_status(f"⚠️ {provider['name']} request failed (attempt {attempt + 1}/10){tag}: {detail}")
                 if getattr(err, "permanent", False) or _is_permanent_status(status):

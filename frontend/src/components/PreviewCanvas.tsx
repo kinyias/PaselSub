@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
-import type { AspectRatioOption, MediaInfo, Segment } from '../types';
+import type { AspectRatioOption, MediaInfo, Segment, TaskProgressState } from '../types';
 
 interface PreviewCanvasProps {
   videoPath: string;
@@ -22,6 +22,8 @@ interface PreviewCanvasProps {
   onImportVideo: () => void;
   onAddSegmentAtCurrent: () => void;
   onUpdateSubtitlePosition?: (subX: number, subY: number) => void;
+  taskProgress?: TaskProgressState | null;
+  onDismissTaskProgress?: () => void;
   seekRequest: { time: number; seq: number } | null;
   playToggleSeq: number;
 }
@@ -56,6 +58,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onImportVideo,
   onAddSegmentAtCurrent,
   onUpdateSubtitlePosition,
+  taskProgress,
+  onDismissTaskProgress,
   seekRequest,
   playToggleSeq,
 }) => {
@@ -927,6 +931,107 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Corner Step-by-Step Progress HUD (STT / AI Translation / Pipeline) */}
+        {taskProgress && (
+          <div
+            className={`preview-task-hud${
+              taskProgress.status === 'done'
+                ? ' is-done'
+                : taskProgress.status === 'error'
+                  ? ' is-error'
+                  : ''
+            }`}
+            role="status"
+            aria-live="polite"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="preview-task-hud-head">
+              <span
+                className={`material-symbols-rounded${
+                  taskProgress.status === 'running' ? ' ez-update-spin' : ''
+                }`}
+                style={{
+                  fontSize: 16,
+                  color:
+                    taskProgress.status === 'done'
+                      ? 'var(--green)'
+                      : taskProgress.status === 'error'
+                        ? 'var(--danger)'
+                        : 'var(--accent)',
+                  flex: 'none',
+                }}
+              >
+                {taskProgress.status === 'done'
+                  ? 'check_circle'
+                  : taskProgress.status === 'error'
+                    ? 'error'
+                    : 'autorenew'}
+              </span>
+              <span className="preview-task-hud-title">{taskProgress.title}</span>
+              <span className="preview-task-hud-pct">
+                {Math.round(Math.max(0, Math.min(100, taskProgress.pct)))}%
+              </span>
+              {taskProgress.status !== 'running' && onDismissTaskProgress && (
+                <button
+                  type="button"
+                  className="preview-task-hud-close"
+                  title="Đóng"
+                  onClick={onDismissTaskProgress}
+                >
+                  <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                    close
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <ul className="ez-update-steps">
+              {taskProgress.steps.map((step) => {
+                const icon =
+                  step.status === 'done'
+                    ? 'check_circle'
+                    : step.status === 'active'
+                      ? 'progress_activity'
+                      : step.status === 'error'
+                        ? 'error'
+                        : 'radio_button_unchecked';
+                return (
+                  <li
+                    key={step.id}
+                    className={
+                      step.status === 'active'
+                        ? 'is-active'
+                        : step.status === 'done'
+                          ? 'is-done'
+                          : step.status === 'error'
+                            ? 'is-error'
+                            : undefined
+                    }
+                  >
+                    <span className="material-symbols-rounded ez-update-step-icon">{icon}</span>
+                    <span className="ez-update-step-label">{step.label}</span>
+                    {step.detail && <span className="ez-update-step-detail">{step.detail}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="preview-task-hud-track">
+              <div
+                className="preview-task-hud-fill"
+                style={{ width: `${Math.max(0, Math.min(100, taskProgress.pct))}%` }}
+              />
+            </div>
+
+            {taskProgress.detail && (
+              <div className="preview-task-hud-detail" title={taskProgress.detail}>
+                {taskProgress.detail}
+              </div>
+            )}
           </div>
         )}
       </div>
