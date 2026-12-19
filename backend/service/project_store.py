@@ -171,7 +171,7 @@ def format_seconds_to_srt_time(seconds: float) -> str:
 
 
 def _subtitle_text_of(seg: Dict[str, Any]) -> str:
-    parts = (seg.get("subtitleText"), seg.get("translation"), seg.get("text"))
+    parts = (seg.get("dubbingText"), seg.get("subtitleText"), seg.get("translation"), seg.get("text"))
     return next((p.strip() for p in parts if isinstance(p, str) and p.strip()), "")
 
 

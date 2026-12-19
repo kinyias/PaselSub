@@ -740,7 +740,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           onUpdateSegment(selectedSeg.id, {
                             translation: e.target.value,
                             subtitleText: e.target.value,
-                            dubbingText: e.target.value,
                           })
                         }
                       />

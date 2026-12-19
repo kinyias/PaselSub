@@ -83,8 +83,14 @@ def spoken_text_of_seg(seg: dict[str, Any] | None) -> str:
 def subtitle_text_of_seg(seg: dict[str, Any] | None) -> str:
     if not seg:
         return ""
+    dub = (seg.get("dubbingText") or "").strip()
+    if dub:
+        return dub
     sub = (seg.get("subtitleText") or "").strip()
-    return sub or spoken_take_of_seg(seg)
+    if sub:
+        return sub
+    tr = (seg.get("translation") or "").strip()
+    return tr or (seg.get("text") or "").strip()
 
 
 def _split_dual_speaker_lines(text: str) -> list[str]:

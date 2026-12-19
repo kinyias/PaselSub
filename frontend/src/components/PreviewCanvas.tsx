@@ -310,7 +310,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const subText =
     showSubtitles && activeSegment
-      ? (activeSegment.subtitleText || activeSegment.translation || activeSegment.text || '').trim()
+      ? (activeSegment.dubbingText || activeSegment.subtitleText || activeSegment.translation || activeSegment.text || '').trim()
       : '';
 
   const onStageMouseDown = (e: React.MouseEvent) => {

@@ -35,7 +35,7 @@ export function exportSubtitlesText(
     const t1 = format === 'srt' ? fmtSrtTime(seg.endTime) : fmtVttTime(seg.endTime);
     const body =
       lang === 'translation'
-        ? (seg.subtitleText || seg.translation || seg.text || '').trim()
+        ? (seg.dubbingText || seg.subtitleText || seg.translation || seg.text || '').trim()
         : (seg.text || '').trim();
     return `${i + 1}\n${t0} --> ${t1}\n${body}`;
   });

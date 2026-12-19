@@ -82,6 +82,12 @@ export default function App() {
   const [logDrawerOpen, setLogDrawerOpen] = useState(false);
   const [manualPathOpen, setManualPathOpen] = useState(false);
   const [manualPathInput, setManualPathInput] = useState('');
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    content: string;
+    okText: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   const appendLog = useCallback((msg: string, level: LogEntry['level'] = 'info', opId?: string) => {
@@ -628,7 +634,11 @@ export default function App() {
           const shortened = res.takes?.[s.id];
           if (shortened) {
             changed += 1;
-            return { ...s, dubbingText: shortened, translation: shortened, subtitleText: shortened };
+            return {
+              ...s,
+              dubbingText: shortened,
+              subtitleText: shortened,
+            };
           }
           return s;
         }),
@@ -837,28 +847,37 @@ export default function App() {
 
   const handleResetEdits = () => {
     if (!videoPath) return;
-    Modal.confirm({
-      title: 'Đặt lại toàn bộ chỉnh sửa?',
-      content: 'Thao tác này sẽ xóa toàn bộ danh sách phụ đề hiện tại trên phiên làm việc.',
-      okText: 'Đặt lại',
-      okButtonProps: { danger: true },
-      cancelText: 'Hủy',
-      onOk: () => {
+    setConfirmState({
+      title: 'Đặt lại toàn bộ phụ đề?',
+      content: 'Thao tác này sẽ xóa toàn bộ danh sách phụ đề hiện tại trên dự án.',
+      okText: 'Xóa phụ đề',
+      onConfirm: () => {
         setSegments([]);
         setSelectedId(null);
         setTimingPlan(null);
+        api
+          .autoSaveProject(videoPath, {
+            videoPath,
+            segments: [],
+            voiceId,
+            ttsSpeed,
+            fitMode,
+            globalVoiceRate,
+            videoVolume,
+            ttsVolume,
+          })
+          .catch(() => {});
+        message.success('Đã xóa toàn bộ phụ đề.');
       },
     });
   };
 
   const handleRevertAudio = () => {
-    Modal.confirm({
+    setConfirmState({
       title: 'Xóa toàn bộ audio TTS?',
       content: 'Phụ đề và bản dịch vẫn được giữ nguyên.',
       okText: 'Xóa audio',
-      okButtonProps: { danger: true },
-      cancelText: 'Hủy',
-      onOk: () => {
+      onConfirm: () => {
         setSegments((prev) => prev.map((s) => ({ ...s, audioPath: null, audioDuration: null })));
         setTimingPlan(null);
         message.success('Đã xóa toàn bộ audio TTS.');
@@ -867,13 +886,11 @@ export default function App() {
   };
 
   const handleRevertTranslate = () => {
-    Modal.confirm({
+    setConfirmState({
       title: 'Hoàn tác bản dịch?',
       content: 'Tất cả bản dịch sẽ được xóa về phụ đề gốc.',
       okText: 'Hoàn tác',
-      okButtonProps: { danger: true },
-      cancelText: 'Hủy',
-      onOk: () => {
+      onConfirm: () => {
         setSegments((prev) =>
           prev.map((s) => ({ ...s, translation: '', subtitleText: '', dubbingText: '' })),
         );
@@ -1234,6 +1251,22 @@ export default function App() {
         logs={logs}
         onClear={() => setLogs([])}
       />
+
+      <Modal
+        title={confirmState?.title}
+        open={Boolean(confirmState)}
+        onCancel={() => setConfirmState(null)}
+        onOk={() => {
+          const fn = confirmState?.onConfirm;
+          setConfirmState(null);
+          fn?.();
+        }}
+        okText={confirmState?.okText || 'Xác nhận'}
+        okButtonProps={{ danger: true }}
+        cancelText="Hủy"
+      >
+        <p style={{ margin: 0, color: 'var(--ink-2)', fontSize: 13 }}>{confirmState?.content}</p>
+      </Modal>
 
       <Modal
         title="Nhập đường dẫn video cục bộ"
