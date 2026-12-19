@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from core.ws_manager import ws_manager
+from router.batch import router as batch_router
 from router.compute_time_plan import router as timing_router
 from router.export import router as export_router
 from router.pipeline import router as pipeline_router
@@ -92,6 +93,7 @@ app.include_router(timing_router)
 app.include_router(export_router)
 app.include_router(pipeline_router)
 app.include_router(project_router)
+app.include_router(batch_router)
 
 
 @app.get("/health")

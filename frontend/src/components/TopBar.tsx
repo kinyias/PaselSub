@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ViewMode } from '../types';
 import { baseName, fmtTime } from '../utils';
+import { BatchSplitButton } from './BatchSplitButton';
 
 interface TopBarProps {
   activeView: ViewMode;
@@ -12,11 +13,14 @@ interface TopBarProps {
   onCloseVideo: () => void;
   onResetEdits: () => void;
   onSaveProject: () => void;
-  onExportSubs: (format: 'srt' | 'vtt', lang: 'translation' | 'original') => void;
-  onOpenExport: () => void;
+  onExportSubs: (format: 'srt' | 'vtt', lang: 'translation' | 'original', scope?: 'current' | 'all') => void;
+  onOpenExport: (scope?: 'current' | 'all') => void;
   onOpenSettings: () => void;
   onOpenLogs: () => void;
   hasSegments: boolean;
+  batchActive?: boolean;
+  batchCount?: number;
+  batchIndex?: number;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -34,9 +38,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenSettings,
   onOpenLogs,
   hasSegments,
+  batchActive = false,
+  batchCount = 0,
+  batchIndex = -1,
 }) => {
   const [subMenuOpen, setSubMenuOpen] = useState(false);
+  const [subScope, setSubScope] = useState<'current' | 'all'>('current');
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!batchActive) setSubScope('current');
+  }, [batchActive]);
 
   useEffect(() => {
     if (!subMenuOpen) return;
@@ -113,6 +125,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span id="project-filename">{videoPath ? baseName(videoPath) : 'Nhập video'}</span>
         </button>
         <span id="project-duration-header">{fmtTime(duration)}</span>
+        {batchActive && batchIndex >= 0 && batchCount > 0 && (
+          <span id="batch-header-chip" title={`Video ${batchIndex + 1} trên ${batchCount} trong batch`}>
+            <span className="material-symbols-rounded" style={{ fontSize: 13 }}>
+              stacks
+            </span>
+            <span id="batch-header-chip-label">
+              {batchIndex + 1}/{batchCount}
+            </span>
+          </span>
+        )}
         {videoPath && (
           <button
             id="close-video-btn"
@@ -200,7 +222,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="export-subs-btn"
             type="button"
             className="topbar-iconbtn"
-            disabled={!hasSegments}
+            disabled={!hasSegments && !(batchActive && batchCount > 0)}
             onClick={() => setSubMenuOpen((v) => !v)}
             title="Xuất phụ đề"
             aria-label="Xuất phụ đề"
@@ -210,14 +232,14 @@ export const TopBar: React.FC<TopBarProps> = ({
               <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" />
             </svg>
           </button>
-          {subMenuOpen && hasSegments && (
+          {subMenuOpen && (hasSegments || (batchActive && batchCount > 0)) && (
             <div
               id="export-subs-menu"
               style={{
                 position: 'absolute',
                 right: 0,
                 marginTop: 6,
-                width: 164,
+                width: 184,
                 background: 'var(--panel)',
                 border: '1px solid var(--border-2)',
                 borderRadius: 8,
@@ -226,6 +248,24 @@ export const TopBar: React.FC<TopBarProps> = ({
                 overflow: 'hidden',
               }}
             >
+              {batchActive && batchCount > 0 && (
+                <div id="export-subs-scope">
+                  <button
+                    type="button"
+                    className={subScope === 'current' ? 'active' : undefined}
+                    onClick={() => setSubScope('current')}
+                  >
+                    Hiện tại
+                  </button>
+                  <button
+                    type="button"
+                    className={subScope === 'all' ? 'active' : undefined}
+                    onClick={() => setSubScope('all')}
+                  >
+                    Tất cả (<span id="export-subs-scope-n">{batchCount}</span>)
+                  </button>
+                </div>
+              )}
               {(
                 [
                   { fmt: 'srt', lang: 'translation', label: 'SRT — bản dịch' },
@@ -239,7 +279,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   type="button"
                   onClick={() => {
                     setSubMenuOpen(false);
-                    onExportSubs(opt.fmt, opt.lang);
+                    onExportSubs(opt.fmt, opt.lang, subScope);
                   }}
                   style={{
                     width: '100%',
@@ -268,18 +308,30 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <button
-          id="export-btn"
-          type="button"
-          className="topbar-export"
-          onClick={onOpenExport}
-          disabled={!videoPath}
+        <BatchSplitButton
+          batchActive={batchActive}
+          batchCount={batchCount}
+          actionLabel="Xuất video"
+          currentVideoPath={videoPath}
+          grad
+          disabled={!videoPath && !(batchActive && batchCount > 0)}
+          style={{ flex: '0 0 auto' }}
+          onRunAll={() => onOpenExport('all')}
+          onRunCurrent={() => onOpenExport('current')}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3v12M8 7l4-4 4 4M5 13v6a2 2 0 002 2h10a2 2 0 002-2v-6" />
-          </svg>
-          Xuất video
-        </button>
+          <button
+            id="export-btn"
+            type="button"
+            className="topbar-export"
+            onClick={() => onOpenExport('current')}
+            disabled={!videoPath}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3v12M8 7l4-4 4 4M5 13v6a2 2 0 002 2h10a2 2 0 002-2v-6" />
+            </svg>
+            Xuất video
+          </button>
+        </BatchSplitButton>
       </div>
     </header>
   );

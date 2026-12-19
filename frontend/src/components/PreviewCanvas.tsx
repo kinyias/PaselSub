@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
 import { getActiveSubtitlePage } from '../utils';
-import type { AspectRatioOption, MediaInfo, Segment, TaskProgressState } from '../types';
+import type { AspectRatioOption, BatchQueueItem, MediaInfo, Segment, TaskProgressState } from '../types';
+import { baseName } from '../utils';
 
 interface PreviewCanvasProps {
   videoPath: string;
@@ -27,6 +28,10 @@ interface PreviewCanvasProps {
   onDismissTaskProgress?: () => void;
   seekRequest: { time: number; seq: number } | null;
   playToggleSeq: number;
+  // Batch indicators
+  batchIsSample?: boolean;
+  batchSwitchingPath?: string | null;
+  batchItemStatus?: BatchQueueItem | null;
 }
 
 const ASPECT_CLASS: Record<string, string> = {
@@ -63,6 +68,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onDismissTaskProgress,
   seekRequest,
   playToggleSeq,
+  batchIsSample = false,
+  batchSwitchingPath = null,
+  batchItemStatus = null,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewFrameRef = useRef<HTMLDivElement | null>(null);
@@ -934,7 +942,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   className="opacity-0 group-hover:opacity-100 transition-opacity"
                   style={{
                     position: 'absolute',
-                    top: 8,
+                    top: batchIsSample ? 38 : 8,
                     left: 8,
                     padding: '2px 7px',
                     borderRadius: 5,
@@ -949,7 +957,69 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   {mediaInfo.width}×{mediaInfo.height} · {mediaInfo.fps ? `${Math.round(mediaInfo.fps)}fps` : '—'}
                 </div>
               )}
+
+              {/* Batch sample preview badge */}
+              {batchIsSample && (
+                <div id="batch-sample-preview-badge" aria-label="Video mẫu">
+                  <span className="material-symbols-rounded" style={{ fontSize: 12 }}>
+                    star
+                  </span>
+                  Video mẫu
+                </div>
+              )}
             </div>
+          </div>
+        )}
+
+        {/* Batch video switching indicator */}
+        {batchSwitchingPath && (
+          <div id="batch-switch-status" role="status" aria-live="polite">
+            <span className="batch-switch-mark material-symbols-rounded" aria-hidden="true">
+              movie
+            </span>
+            <span className="batch-switch-copy">
+              <span className="batch-switch-kicker">Đang mở video</span>
+              <span id="batch-switch-name" className="batch-switch-name">
+                {baseName(batchSwitchingPath)}
+              </span>
+            </span>
+            <span className="batch-switch-spinner material-symbols-rounded" aria-hidden="true">
+              progress_activity
+            </span>
+            <span className="batch-switch-progress" aria-hidden="true">
+              <span />
+            </span>
+          </div>
+        )}
+
+        {/* Selected batch item status indicator (no cancel control; cancel lives in dock) */}
+        {batchItemStatus && !taskProgress && (
+          <div
+            id="batch-item-status-indicator"
+            className={batchItemStatus.status}
+            role="status"
+            aria-live="polite"
+          >
+            <span id="batch-item-status-icon" className="material-symbols-rounded" aria-hidden="true">
+              {batchItemStatus.status === 'running'
+                ? 'progress_activity'
+                : batchItemStatus.status === 'done'
+                  ? 'check_circle'
+                  : batchItemStatus.status === 'error'
+                    ? 'error'
+                    : 'schedule'}
+            </span>
+            <span id="batch-item-status-text">
+              {batchItemStatus.status === 'running'
+                ? batchItemStatus.label || (batchItemStatus.pctKnown ? `Đang chạy ${Math.round(batchItemStatus.pct)}%` : 'Đang xử lý…')
+                : batchItemStatus.status === 'done'
+                  ? 'Hoàn tất'
+                  : batchItemStatus.status === 'error'
+                    ? batchItemStatus.error || 'Gặp lỗi'
+                    : batchItemStatus.status === 'skipped'
+                      ? 'Đã bỏ qua'
+                      : 'Đang chờ xử lý'}
+            </span>
           </div>
         )}
 

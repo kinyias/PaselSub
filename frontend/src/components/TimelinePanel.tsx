@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Segment } from '../types';
+import type {
+  BatchMode,
+  BatchQueueState,
+  BatchVideoEntry,
+  BatchVideoStatus,
+  Segment,
+} from '../types';
 import { fmtTime } from '../utils';
+import { BatchRail } from './BatchRail';
 
 interface TimelinePanelProps {
   segments: Segment[];
@@ -27,6 +34,22 @@ interface TimelinePanelProps {
   onTrimRight: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  // Batch Mode props
+  batchActive?: boolean;
+  batchMode?: BatchMode;
+  batchSamplePath?: string | null;
+  batchVideos?: BatchVideoEntry[];
+  batchStatuses?: Record<string, BatchVideoStatus>;
+  batchQueue?: BatchQueueState | null;
+  batchSwitchingPath?: string | null;
+  activeVideoPath?: string;
+  onToggleBatch?: () => void;
+  onChangeBatchMode?: (mode: BatchMode) => void;
+  onBatchAddVideos?: () => void;
+  onBatchSelectVideo?: (path: string) => void;
+  onBatchRemoveVideo?: (path: string) => void;
+  onBatchSetSample?: (path: string) => void;
+  onBatchRelinkVideo?: (path: string) => void;
 }
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
@@ -54,7 +77,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onTrimRight,
   onDuplicateSelected,
   onDeleteSelected,
+  batchActive = false,
+  batchMode = 'independent',
+  batchSamplePath = null,
+  batchVideos = [],
+  batchStatuses = {},
+  batchQueue = null,
+  batchSwitchingPath = null,
+  activeVideoPath = '',
+  onToggleBatch,
+  onChangeBatchMode,
+  onBatchAddVideos,
+  onBatchSelectVideo,
+  onBatchRemoveVideo,
+  onBatchSetSample,
+  onBatchRelinkVideo,
 }) => {
+  const batchQueueLocked = Boolean(
+    batchQueue && (batchQueue.status === 'running' || batchQueue.status === 'paused' || batchQueue.status === 'stopping'),
+  );
   const [pxPerSec, setPxPerSec] = useState(44);
   const [height, setHeight] = useState(263);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
@@ -367,6 +408,58 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               bookmark
             </span>
           </button>
+
+          <div className="tl-toolbar-sep" />
+
+          {/* Batch Mode power button + count chip (1:1 with reference) */}
+          <button
+            id="batch-toggle-btn"
+            type="button"
+            className={batchActive ? 'on' : undefined}
+            title="Bật/tắt Batch Mode"
+            onClick={onToggleBatch}
+          >
+            <span className="batch-toggle-inner">
+              <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                stacks
+              </span>
+              <span className="batch-toggle-label">Batch Mode</span>
+              <span id="batch-chip">{batchActive ? 'BẬT' : 'TẮT'}</span>
+            </span>
+          </button>
+
+          {batchActive && (
+            <span
+              id="batch-mode-seg"
+              className={batchQueueLocked ? 'locked' : undefined}
+              title={batchQueueLocked ? 'Chờ hàng đợi xong hoặc hủy trước' : undefined}
+            >
+              <button
+                id="batch-mode-sample-btn"
+                type="button"
+                className={batchMode === 'sample' ? 'active' : undefined}
+                title="Chỉnh video mẫu, tự áp dụng cho tất cả"
+                onClick={() => batchMode !== 'sample' && onChangeBatchMode?.('sample')}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 13 }}>
+                  star
+                </span>
+                Video mẫu
+              </button>
+              <button
+                id="batch-mode-independent-btn"
+                type="button"
+                className={batchMode === 'independent' ? 'active' : undefined}
+                title="Chỉnh từng video độc lập"
+                onClick={() => batchMode !== 'independent' && onChangeBatchMode?.('independent')}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 13 }}>
+                  tune
+                </span>
+                Độc lập
+              </button>
+            </span>
+          )}
         </div>
 
         {/* Center: round gold play button */}
@@ -491,6 +584,24 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
       {/* Tracks Area */}
       <div id="timeline-tracks-area" className="flex-1 relative flex overflow-hidden" style={{ minHeight: 0 }}>
+        {/* Batch Mode: video rail left of the timeline label column */}
+        {batchActive && (
+          <BatchRail
+            videos={batchVideos}
+            mode={batchMode}
+            samplePath={batchSamplePath}
+            activeVideoPath={activeVideoPath}
+            switchingPath={batchSwitchingPath}
+            statuses={batchStatuses}
+            queue={batchQueue}
+            onSelectVideo={(p) => onBatchSelectVideo?.(p)}
+            onAddVideos={() => onBatchAddVideos?.()}
+            onRemoveVideo={(p) => onBatchRemoveVideo?.(p)}
+            onSetSample={(p) => onBatchSetSample?.(p)}
+            onRelinkVideo={(p) => onBatchRelinkVideo?.(p)}
+          />
+        )}
+
         {/* Left Labels Column (64px matching reference) */}
         <div
           id="timeline-labels-column"

@@ -176,3 +176,138 @@ export interface TaskProgressState {
 }
 
 export type AspectRatioOption = 'original' | '16:9' | '9:16' | '1:1' | '4:5';
+
+export type BatchMode = 'sample' | 'independent';
+
+export interface BatchVideoMeta {
+  width?: number;
+  height?: number;
+  duration?: number | null;
+  probedAt?: number;
+}
+
+export interface BatchVideoEntry {
+  path: string;
+  addedAt: number;
+  meta?: BatchVideoMeta;
+}
+
+export interface BatchVideoStatus {
+  fileExists: boolean;
+  dataDir?: string;
+  projectExists: boolean;
+  segmentsCount: number;
+  translatedCount: number;
+  ttsCount: number;
+  durationSec?: number | null;
+}
+
+export interface SubtitleStyleSnapshot {
+  fontFamily?: string;
+  fontSize?: number;
+  fontColor?: string;
+  textOpacity?: number;
+  wordsPerLine?: number;
+  linesPerSegment?: number;
+  captionStyle?: 'box' | 'outline';
+  backgroundColor?: string;
+  bgOpacity?: number;
+  bgRadius?: number;
+  bgEnabled?: boolean;
+  strokeEnabled?: boolean;
+  strokeColor?: string;
+  strokeWidth?: number;
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
+  subX?: number;
+  subY?: number;
+}
+
+export interface BatchSampleConfig {
+  voiceId: string;
+  ttsSpeed: number;
+  fitMode: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
+  globalVoiceRate: number;
+  videoVolume: number;
+  ttsVolume: number;
+  aspectRatio: AspectRatioOption;
+  subtitleStyle?: SubtitleStyleSnapshot | null;
+  exportOptions?: Record<string, unknown> | null;
+  updatedAt: number;
+}
+
+export interface BatchSession {
+  active: boolean;
+  mode: BatchMode;
+  samplePath: string | null;
+  videos: BatchVideoEntry[];
+  sampleConfig: BatchSampleConfig | null;
+  exportDone: Record<string, string>;
+  syncState: Record<string, number>;
+  updatedAt?: number;
+}
+
+export type BatchOp =
+  | 'process'
+  | 'asr'
+  | 'translate'
+  | 'translateMissing'
+  | 'tts'
+  | 'ttsMissing'
+  | 'export'
+  | 'subs';
+
+export type BatchQueueItemStatus =
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'error'
+  | 'skipped'
+  | 'cancelled';
+
+export interface BatchQueueItem {
+  path: string;
+  name: string;
+  status: BatchQueueItemStatus;
+  pct: number;
+  pctKnown: boolean;
+  label?: string;
+  detail?: string;
+  steps?: TaskStepItem[];
+  error?: string;
+  outputPath?: string;
+  opId?: string;
+  warnings?: string[];
+  skipReason?: string;
+}
+
+export interface BatchQueueState {
+  op: BatchOp;
+  opLabel: string;
+  mode: BatchMode | 'all' | 'current';
+  errorPolicy: 'skip' | 'stop';
+  status: 'running' | 'stopping' | 'paused' | 'finished';
+  startedAt: number;
+  currentPath: string | null;
+  pausedClass?: string;
+  items: BatchQueueItem[];
+}
+
+export interface BatchExportOptions {
+  folderPath: string;
+  onError: 'skip' | 'stop';
+  fitMode: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
+  voiceRate: number;
+  videoVolume: number;
+  ttsVolume: number;
+  resolutionH: number | null;
+  fps: number | null;
+  bitrateKbps: number | null;
+  codec: 'h264' | 'hevc';
+  container: 'mp4' | 'mov' | 'mkv';
+  preset: string;
+  crf: number;
+  burnSubtitles: boolean;
+  burnOverlays: boolean;
+}

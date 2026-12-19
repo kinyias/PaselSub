@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
 import { api } from '../api';
-import type { AspectRatioOption, Segment } from '../types';
+import type { AspectRatioOption, BatchExportOptions, Segment } from '../types';
 import { dirName } from '../utils';
 
 interface ExportModalProps {
@@ -19,6 +19,8 @@ interface ExportModalProps {
   onStartExport: (payload: Record<string, unknown>) => void;
   onCancelExport: () => void;
   lastExportedPath: string | null;
+  batchCount?: number;
+  onStartBatchExport?: (opts: BatchExportOptions) => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -35,8 +37,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onStartExport,
   onCancelExport,
   lastExportedPath,
+  batchCount = 0,
+  onStartBatchExport,
 }) => {
+  const isBatchMode = batchCount > 0 && Boolean(onStartBatchExport);
   const [outputPath, setOutputPath] = useState('');
+  const [batchFolder, setBatchFolder] = useState('');
+  const [onErrorPolicy, setOnErrorPolicy] = useState<'skip' | 'stop'>('skip');
   const [resolutionH, setResolutionH] = useState<string>('');
   const [fps, setFps] = useState<string>('');
   const [bitrateKbps, setBitrateKbps] = useState<string>('');
@@ -57,14 +64,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }, [open, fitMode, videoVolume, ttsVolume]);
 
   useEffect(() => {
-    if (!open || !sourceVideo) return;
+    if (!open || !sourceVideo || isBatchMode) return;
     const base = sourceVideo.replace(/\.[^.\\/]+$/, '');
     const cand = `${base}_paselsub.${container}`;
     api
       .resolveOutputPath(cand)
       .then((r) => setOutputPath(r.outputPath || cand))
       .catch(() => setOutputPath(cand));
-  }, [open, sourceVideo, container]);
+  }, [open, sourceVideo, container, isBatchMode]);
+
+  useEffect(() => {
+    if (!open || !isBatchMode || batchFolder) return;
+    const fallbackDir = dirName(sourceVideo);
+    if (fallbackDir) setBatchFolder(fallbackDir);
+  }, [open, isBatchMode, batchFolder, sourceVideo]);
 
   if (!open) return null;
 
@@ -72,8 +85,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     try {
       const res = await api.openFolderDialog();
       if (res.dirPath) {
-        const stem = (sourceVideo.split(/[\\/]/).pop() || 'output').replace(/\.[^.]+$/, '');
-        setOutputPath(`${res.dirPath}\\${stem}_paselsub.${container}`);
+        if (isBatchMode) {
+          setBatchFolder(res.dirPath);
+        } else {
+          const stem = (sourceVideo.split(/[\\/]/).pop() || 'output').replace(/\.[^.]+$/, '');
+          setOutputPath(`${res.dirPath}\\${stem}_paselsub.${container}`);
+        }
       }
     } catch {
       message.warning('Không mở được hộp thoại chọn thư mục.');
@@ -81,11 +98,35 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleSubmit = () => {
+    const [crfStr, preset] = qualityPreset.split(':');
+    if (isBatchMode && onStartBatchExport) {
+      if (!batchFolder.trim()) {
+        message.warning('Hãy chọn thư mục xuất cho hàng loạt video.');
+        return;
+      }
+      onStartBatchExport({
+        folderPath: batchFolder.trim(),
+        onError: onErrorPolicy,
+        fitMode: localFitMode,
+        voiceRate: globalVoiceRate,
+        videoVolume: localVideoVol,
+        ttsVolume: localTtsVol,
+        resolutionH: resolutionH ? Number(resolutionH) : null,
+        fps: fps ? Number(fps) : null,
+        bitrateKbps: bitrateKbps ? Number(bitrateKbps) : null,
+        codec,
+        container,
+        preset: preset || 'medium',
+        crf: Number(crfStr || 18),
+        burnSubtitles,
+        burnOverlays,
+      });
+      return;
+    }
     if (!outputPath.trim()) {
       message.warning('Hãy nhập đường dẫn file xuất.');
       return;
     }
-    const [crfStr, preset] = qualityPreset.split(':');
     onStartExport({
       sourceVideo,
       outputFilePath: outputPath.trim(),
@@ -121,9 +162,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       <div className="export-card">
         <header className="export-header">
           <div>
-            <h2>Xuất Video</h2>
+            <h2>{isBatchMode ? `Xuất hàng loạt — ${batchCount} video` : 'Xuất Video'}</h2>
             <p id="export-source-info">
-              {resolutionH ? `Độ phân giải xuất: ${resolutionH}p` : 'Đầu ra giữ nguyên độ phân giải gốc.'}
+              {isBatchMode
+                ? `Xuất ${batchCount} video — mỗi video giữ độ phân giải gốc nếu không chọn.`
+                : resolutionH
+                  ? `Độ phân giải xuất: ${resolutionH}p`
+                  : 'Đầu ra giữ nguyên độ phân giải gốc.'}
             </p>
           </div>
           <button
@@ -141,30 +186,84 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {!showProgress ? (
           <>
             <div id="export-options-view" className="export-view">
-              <div className="export-field">
-                <label className="export-label" htmlFor="export-output-filename">
-                  Đường dẫn file xuất
-                </label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    id="export-output-filename"
-                    type="text"
-                    className="export-input"
-                    style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}
-                    value={outputPath}
-                    onChange={(e) => setOutputPath(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="export-btn export-btn-secondary"
-                    style={{ flexShrink: 0, height: 32, padding: '0 10px' }}
-                    onClick={pickFolder}
-                    title="Chọn thư mục xuất"
-                  >
-                    Chọn…
-                  </button>
+              {!isBatchMode ? (
+                <div className="export-field" id="export-filename-label">
+                  <label className="export-label" htmlFor="export-output-filename">
+                    Đường dẫn file xuất
+                  </label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      id="export-output-filename"
+                      type="text"
+                      className="export-input"
+                      style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}
+                      value={outputPath}
+                      onChange={(e) => setOutputPath(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="export-btn export-btn-secondary"
+                      style={{ flexShrink: 0, height: 32, padding: '0 10px' }}
+                      onClick={pickFolder}
+                      title="Chọn thư mục xuất"
+                    >
+                      Chọn…
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div id="export-batch-options" className="export-batch">
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-batch-folder">
+                      Thư mục xuất chung
+                    </label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        id="export-batch-folder"
+                        type="text"
+                        className="export-input"
+                        style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}
+                        placeholder="Chọn thư mục lưu các video đã xuất..."
+                        value={batchFolder}
+                        onChange={(e) => setBatchFolder(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="export-btn export-btn-secondary"
+                        style={{ flexShrink: 0, height: 32, padding: '0 10px' }}
+                        onClick={pickFolder}
+                      >
+                        Chọn…
+                      </button>
+                    </div>
+                  </div>
+                  <div className="export-batch-group">
+                    <span className="export-label">Khi có video gặp lỗi</span>
+                    <div style={{ display: 'flex', gap: 18 }}>
+                      <label className="export-radio">
+                        <input
+                          id="export-onerror-skip"
+                          type="radio"
+                          name="export-onerror"
+                          checked={onErrorPolicy === 'skip'}
+                          onChange={() => setOnErrorPolicy('skip')}
+                        />
+                        <span>Bỏ qua video lỗi & tiếp tục</span>
+                      </label>
+                      <label className="export-radio">
+                        <input
+                          id="export-onerror-stop"
+                          type="radio"
+                          name="export-onerror"
+                          checked={onErrorPolicy === 'stop'}
+                          onChange={() => setOnErrorPolicy('stop')}
+                        />
+                        <span>Dừng hàng đợi</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="export-grid">
                 <div className="export-field">
@@ -368,7 +467,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 className="export-btn export-btn-primary"
                 onClick={handleSubmit}
               >
-                Bắt đầu xuất
+                {isBatchMode ? `Xuất ${batchCount} video` : 'Bắt đầu xuất'}
               </button>
             </footer>
           </>

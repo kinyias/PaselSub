@@ -1,4 +1,12 @@
-import type { AppSettings, MediaInfo, Segment, TimingPlan, VoiceItem } from './types';
+import type {
+  AppSettings,
+  BatchSession,
+  BatchVideoStatus,
+  MediaInfo,
+  Segment,
+  TimingPlan,
+  VoiceItem,
+} from './types';
 
 declare global {
   interface Window {
@@ -23,6 +31,11 @@ export function buildWsUrl(): string {
 export function streamFileUrl(filePath: string): string {
   if (!filePath) return '';
   return `${apiBase()}/api/transcript/stream-file?path=${encodeURIComponent(filePath)}`;
+}
+
+export function batchThumbUrl(filePath: string): string {
+  if (!filePath) return '';
+  return `${apiBase()}/api/transcript/batch/thumb?path=${encodeURIComponent(filePath)}`;
 }
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -252,4 +265,24 @@ export const api = {
       cancelled?: boolean;
     }>('/api/transcript/pipeline', payload),
   cancelPipeline: (opId: string) => postJson('/api/transcript/cancel-pipeline', { opId }),
+
+  // Batch Mode
+  getBatchSession: () =>
+    reqJson<{
+      session: BatchSession | null;
+      exists: Record<string, BatchVideoStatus>;
+      corrupt: boolean;
+    }>('/api/transcript/batch'),
+  saveBatchSession: (session: BatchSession) =>
+    postJson<{ success: boolean; session: BatchSession }>('/api/transcript/batch', { session }),
+  getBatchVideoStatus: (paths: string[], probe = true) =>
+    postJson<{ statuses: Record<string, BatchVideoStatus> }>('/api/transcript/batch/video-status', {
+      paths,
+      probe,
+    }),
+  relinkBatchVideo: (oldPath: string, newPath: string) =>
+    postJson<{ success: boolean; session: BatchSession; status: BatchVideoStatus }>(
+      '/api/transcript/batch/relink',
+      { oldPath, newPath },
+    ),
 };

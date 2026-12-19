@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { AppSettings, TimingPlan, VoiceItem } from '../types';
 import { ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
+import { BatchSplitButton } from './BatchSplitButton';
 
 interface LeftPanelProps {
   settings: AppSettings;
@@ -35,6 +36,10 @@ interface LeftPanelProps {
   onRevertAudio?: () => void;
   onRevertTranslate?: () => void;
   onRevertTranscript?: () => void;
+  // Batch mode
+  batchActive?: boolean;
+  batchCount?: number;
+  onBatchRunOp?: (op: 'process' | 'asr' | 'translate' | 'tts') => void;
 }
 
 const CollapsibleCard: React.FC<{
@@ -118,6 +123,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   onRevertAudio,
   onRevertTranslate,
   onRevertTranscript,
+  batchActive = false,
+  batchCount = 0,
+  onBatchRunOp,
 }) => {
   const [tab, setTab] = useState<'transcript' | 'tts'>('transcript');
   const [openAsr, setOpenAsr] = useState(true);
@@ -414,47 +422,81 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
 
             {/* Primary & Secondary Action Buttons (1:1 with reference #transcribe-btn, #transcribe-only-btn, #translate-btn) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
-              <button
-                id="transcribe-btn"
-                type="button"
-                className="btn--primary"
-                style={{ width: '100%', height: 40, fontSize: 13 }}
-                disabled={!videoPath || (isBusy && busyOp !== 'pipeline')}
-                onClick={busyOp === 'pipeline' ? onCancelActive : onRunPipeline}
+              <BatchSplitButton
+                batchActive={batchActive}
+                batchCount={batchCount}
+                actionLabel="Xử lý video"
+                currentVideoPath={videoPath}
+                grad
+                disabled={isBusy && busyOp !== 'pipeline'}
+                style={{ width: '100%' }}
+                onRunAll={() => onBatchRunOp?.('process')}
+                onRunCurrent={onRunPipeline}
               >
-                <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
-                  {busyOp === 'pipeline' ? 'stop_circle' : 'auto_awesome'}
-                </span>
-                {busyOp === 'pipeline' ? 'Hủy xử lý' : 'Xử lý video'}
-              </button>
+                <button
+                  id="transcribe-btn"
+                  type="button"
+                  className="btn--primary"
+                  style={{ width: '100%', height: 40, fontSize: 13 }}
+                  disabled={!videoPath || (isBusy && busyOp !== 'pipeline')}
+                  onClick={busyOp === 'pipeline' ? onCancelActive : onRunPipeline}
+                >
+                  <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+                    {busyOp === 'pipeline' ? 'stop_circle' : 'auto_awesome'}
+                  </span>
+                  {busyOp === 'pipeline' ? 'Hủy xử lý' : 'Xử lý video'}
+                </button>
+              </BatchSplitButton>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  id="transcribe-only-btn"
-                  type="button"
-                  className="btn--secondary"
-                  style={{ flex: 1, height: 36, fontSize: 12 }}
-                  disabled={!videoPath || (isBusy && busyOp !== 'transcribe')}
-                  onClick={busyOp === 'transcribe' ? onCancelActive : onTranscribe}
+                <BatchSplitButton
+                  batchActive={batchActive}
+                  batchCount={batchCount}
+                  actionLabel="Nhận dạng"
+                  currentVideoPath={videoPath}
+                  disabled={isBusy && busyOp !== 'transcribe'}
+                  style={{ flex: 1 }}
+                  onRunAll={() => onBatchRunOp?.('asr')}
+                  onRunCurrent={onTranscribe}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
-                    {busyOp === 'transcribe' ? 'stop' : 'subtitles'}
-                  </span>
-                  {busyOp === 'transcribe' ? 'Hủy' : 'Nhận dạng'}
-                </button>
-                <button
-                  id="translate-btn"
-                  type="button"
-                  className="btn--secondary"
-                  style={{ flex: 1, height: 36, fontSize: 12 }}
-                  disabled={!hasSegments || (isBusy && busyOp !== 'translate')}
-                  onClick={busyOp === 'translate' ? onCancelActive : onTranslate}
+                  <button
+                    id="transcribe-only-btn"
+                    type="button"
+                    className="btn--secondary"
+                    style={{ width: '100%', height: 36, fontSize: 12 }}
+                    disabled={!videoPath || (isBusy && busyOp !== 'transcribe')}
+                    onClick={busyOp === 'transcribe' ? onCancelActive : onTranscribe}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+                      {busyOp === 'transcribe' ? 'stop' : 'subtitles'}
+                    </span>
+                    {busyOp === 'transcribe' ? 'Hủy' : 'Nhận dạng'}
+                  </button>
+                </BatchSplitButton>
+                <BatchSplitButton
+                  batchActive={batchActive}
+                  batchCount={batchCount}
+                  actionLabel="Dịch"
+                  currentVideoPath={videoPath}
+                  disabled={isBusy && busyOp !== 'translate'}
+                  style={{ flex: 1 }}
+                  onRunAll={() => onBatchRunOp?.('translate')}
+                  onRunCurrent={onTranslate}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
-                    {busyOp === 'translate' ? 'stop' : 'translate'}
-                  </span>
-                  {busyOp === 'translate' ? 'Hủy' : 'Dịch'}
-                </button>
+                  <button
+                    id="translate-btn"
+                    type="button"
+                    className="btn--secondary"
+                    style={{ width: '100%', height: 36, fontSize: 12 }}
+                    disabled={!hasSegments || (isBusy && busyOp !== 'translate')}
+                    onClick={busyOp === 'translate' ? onCancelActive : onTranslate}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+                      {busyOp === 'translate' ? 'stop' : 'translate'}
+                    </span>
+                    {busyOp === 'translate' ? 'Hủy' : 'Dịch'}
+                  </button>
+                </BatchSplitButton>
               </div>
             </div>
 
@@ -708,19 +750,31 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
             </div>
 
             {/* Generate All TTS Button (exact 48px gold button from reference) */}
-            <button
-              id="tab-generate-all-tts-btn"
-              type="button"
-              className="btn--primary"
-              style={{ width: '100%', height: 48, fontSize: 14, flexShrink: 0 }}
-              disabled={!hasSegments || (isBusy && busyOp !== 'tts')}
-              onClick={busyOp === 'tts' ? onCancelActive : onGenerateTtsAll}
+            <BatchSplitButton
+              batchActive={batchActive}
+              batchCount={batchCount}
+              actionLabel="Tạo giọng"
+              currentVideoPath={videoPath}
+              grad
+              disabled={isBusy && busyOp !== 'tts'}
+              style={{ width: '100%', flexShrink: 0 }}
+              onRunAll={() => onBatchRunOp?.('tts')}
+              onRunCurrent={onGenerateTtsAll}
             >
-              <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
-                {busyOp === 'tts' ? 'stop_circle' : 'graphic_eq'}
-              </span>
-              {busyOp === 'tts' ? 'Hủy tạo giọng' : 'Tạo giọng cho tất cả'}
-            </button>
+              <button
+                id="tab-generate-all-tts-btn"
+                type="button"
+                className="btn--primary"
+                style={{ width: '100%', height: 48, fontSize: 14, flexShrink: 0 }}
+                disabled={!hasSegments || (isBusy && busyOp !== 'tts')}
+                onClick={busyOp === 'tts' ? onCancelActive : onGenerateTtsAll}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
+                  {busyOp === 'tts' ? 'stop_circle' : 'graphic_eq'}
+                </span>
+                {busyOp === 'tts' ? 'Hủy tạo giọng' : 'Tạo giọng cho tất cả'}
+              </button>
+            </BatchSplitButton>
           </>
         )}
       </div>

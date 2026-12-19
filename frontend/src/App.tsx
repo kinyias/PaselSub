@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Modal, message, notification } from 'antd';
+import { Button, Input, Modal, Select, message, notification } from 'antd';
 import { api } from './api';
+import {
+  applySubtitleStyleToSegments,
+  buildSampleConfig,
+  classifyBatchError,
+  createBatchItemSteps,
+  emptyBatchSession,
+  formatAsrEngineName,
+  joinPath,
+  normBatchKey,
+} from './batchHelpers';
+import { BatchQueueModal } from './components/BatchQueueModal';
 import { ExportModal } from './components/ExportModal';
 import { GenerateView } from './components/GenerateView';
 import { LeftPanel } from './components/LeftPanel';
@@ -16,6 +27,14 @@ import { VoicesView } from './components/VoicesView';
 import type {
   AppSettings,
   AspectRatioOption,
+  BatchExportOptions,
+  BatchMode,
+  BatchOp,
+  BatchQueueItem,
+  BatchQueueState,
+  BatchSampleConfig,
+  BatchSession,
+  BatchVideoStatus,
   LogEntry,
   MediaInfo,
   Segment,
@@ -26,7 +45,7 @@ import type {
   WsEvent,
 } from './types';
 import { useBackendWs } from './useBackendWs';
-import { dirName, exportSubtitlesText, uid } from './utils';
+import { baseName, dirName, exportSubtitlesText, uid } from './utils';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ViewMode>('transcript');
@@ -93,6 +112,55 @@ export default function App() {
   } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
+  // Batch Mode state
+  const [batchSession, setBatchSession] = useState<BatchSession>(() => emptyBatchSession());
+  const [batchStatuses, setBatchStatuses] = useState<Record<string, BatchVideoStatus>>({});
+  const [batchSwitchingPath, setBatchSwitchingPath] = useState<string | null>(null);
+  const [batchQueue, setBatchQueue] = useState<BatchQueueState | null>(null);
+  const [batchQueueModalOpen, setBatchQueueModalOpen] = useState(false);
+  const [batchExportMode, setBatchExportMode] = useState(false);
+  const [batchRestoreOpen, setBatchRestoreOpen] = useState(false);
+  const [batchSamplePickerOpen, setBatchSamplePickerOpen] = useState(false);
+  const [batchSampleChoice, setBatchSampleChoice] = useState<string>('');
+  const [batchAddManualOpen, setBatchAddManualOpen] = useState(false);
+  const [batchAddManualInput, setBatchAddManualInput] = useState('');
+
+  const batchSessionRef = useRef<BatchSession>(batchSession);
+  batchSessionRef.current = batchSession;
+  const batchQueueRef = useRef<BatchQueueState | null>(batchQueue);
+  batchQueueRef.current = batchQueue;
+  const batchCancelRef = useRef(false);
+  const batchPauseResumeRef = useRef<(() => void) | null>(null);
+  const batchActiveOpIdRef = useRef<string>('');
+  const batchActiveOpTypeRef = useRef<BatchOp | null>(null);
+  const batchActivePathRef = useRef<string>('');
+  const batchSaveTimerRef = useRef<number | null>(null);
+  const batchExtraRef = useRef<{
+    exportOptions?: BatchExportOptions;
+    subs?: { format: 'srt' | 'vtt'; lang: 'translation' | 'original'; folderPath: string };
+    sampleConfig?: BatchSampleConfig | null;
+  }>({});
+  const videoPathRef = useRef(videoPath);
+  videoPathRef.current = videoPath;
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const voiceIdRef = useRef(voiceId);
+  voiceIdRef.current = voiceId;
+  const ttsSpeedRef = useRef(ttsSpeed);
+  ttsSpeedRef.current = ttsSpeed;
+  const fitModeRef = useRef(fitMode);
+  fitModeRef.current = fitMode;
+  const globalVoiceRateRef = useRef(globalVoiceRate);
+  globalVoiceRateRef.current = globalVoiceRate;
+  const videoVolumeRef = useRef(videoVolume);
+  videoVolumeRef.current = videoVolume;
+  const ttsVolumeRef = useRef(ttsVolume);
+  ttsVolumeRef.current = ttsVolume;
+  const aspectRatioRef = useRef(aspectRatio);
+  aspectRatioRef.current = aspectRatio;
+
   const appendLog = useCallback((msg: string, level: LogEntry['level'] = 'info', opId?: string) => {
     const now = new Date();
     const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -129,6 +197,36 @@ export default function App() {
         const cleanMsg = evt.message.replace(/^\[(?:Transcribe|Translate|Pipeline)\]\s*/i, '').trim();
         if (cleanMsg) {
           const chunkMatch = cleanMsg.match(/Translating chunk\s+(\d+\/\d+)(?:\s*\((\d+)\s*segments?\))?/i);
+          // Also forward log detail & chunk progress into active batch queue item
+          if (
+            batchQueueRef.current &&
+            batchQueueRef.current.status === 'running' &&
+            batchActivePathRef.current &&
+            (!evt.opId || !batchActiveOpIdRef.current || evt.opId === batchActiveOpIdRef.current)
+          ) {
+            const targetPath = batchActivePathRef.current;
+            setBatchQueue((prev) => {
+              if (!prev || prev.status !== 'running') return prev;
+              return {
+                ...prev,
+                items: prev.items.map((it) => {
+                  if (it.path !== targetPath || it.status !== 'running') return it;
+                  if (chunkMatch && it.steps) {
+                    const stepBadge = chunkMatch[2] ? `${chunkMatch[1]} · ${chunkMatch[2]} câu` : chunkMatch[1];
+                    return {
+                      ...it,
+                      detail: cleanMsg,
+                      label: `Dịch ${chunkMatch[1]}`,
+                      steps: it.steps.map((s) =>
+                        s.id === 'translate' ? { ...s, status: 'active', detail: stepBadge } : s,
+                      ),
+                    };
+                  }
+                  return { ...it, detail: cleanMsg };
+                }),
+              };
+            });
+          }
           setTaskProgress((prev) => {
             if (!prev || prev.status !== 'running') return prev;
             if (evt.opId && activeOpIdRef.current && evt.opId !== activeOpIdRef.current) return prev;
@@ -154,6 +252,197 @@ export default function App() {
         if (evt.outputFilePath) setLastExportedPath(evt.outputFilePath);
       } else if (evt.type === 'progress' || evt.type === 'export_progress') {
         const pct = Number(evt.pct ?? evt.percent ?? 0);
+        // Forward real-time step-by-step progress to active batch queue item if matching
+        if (batchQueueRef.current && batchQueueRef.current.status === 'running' && batchActivePathRef.current) {
+          const matchesOp =
+            !evt.opId ||
+            !batchActiveOpIdRef.current ||
+            evt.opId === batchActiveOpIdRef.current;
+          if (matchesOp) {
+            const targetPath = batchActivePathRef.current;
+            const stage = String(evt.stage || '');
+            const done = typeof evt.done === 'number' ? evt.done : undefined;
+            const total = typeof evt.total === 'number' ? evt.total : undefined;
+            const engineName = formatAsrEngineName(evt.engine ? String(evt.engine) : '');
+
+            const advanceSteps = (
+              steps: BatchQueueItem['steps'],
+              stepId: string,
+              opts: { stepDetail?: string; markDone?: boolean } = {},
+            ) => {
+              if (!steps || steps.length === 0) return steps;
+              const idx = steps.findIndex((s) => s.id === stepId);
+              if (idx < 0) return steps;
+              return steps.map((s, i) => {
+                if (i < idx) return { ...s, status: 'done' as const };
+                if (i === idx) {
+                  return {
+                    ...s,
+                    status: (opts.markDone ? 'done' : 'active') as 'done' | 'active',
+                    detail: opts.stepDetail ?? s.detail,
+                  };
+                }
+                return { ...s, status: 'pending' as const };
+              });
+            };
+
+            setBatchQueue((prev) => {
+              if (!prev || prev.status !== 'running') return prev;
+              const op = prev.op;
+              return {
+                ...prev,
+                items: prev.items.map((it) => {
+                  if (it.path !== targetPath || it.status !== 'running') return it;
+                  let nextPct = it.pct;
+                  let nextKnown = it.pctKnown;
+                  let nextLabel = it.label;
+                  let nextDetail = it.detail;
+                  let nextSteps = it.steps;
+
+                  if (evt.op === 'transcribe') {
+                    if (stage === 'denoise') {
+                      nextPct = op === 'process' ? Math.max(it.pct, 10) : Math.max(it.pct, 22);
+                      nextKnown = true;
+                      nextLabel = 'Tách âm…';
+                      nextDetail = 'Đang tách âm & lọc nhiễu audio...';
+                      nextSteps = advanceSteps(it.steps, 'denoise');
+                    } else if (stage === 'asr') {
+                      const chunkText = done !== undefined && total ? `${done}/${total}` : '';
+                      const stepDetail = [engineName, chunkText].filter(Boolean).join(' · ') || undefined;
+                      const calcPct =
+                        op === 'process'
+                          ? done !== undefined && total && total > 0
+                            ? Math.round(15 + (done / total) * 18)
+                            : 20
+                          : done !== undefined && total && total > 0
+                            ? Math.round(35 + (done / total) * 55)
+                            : Math.max(it.pct, 48);
+                      nextPct = Math.min(op === 'process' ? 34 : 92, calcPct);
+                      nextKnown = true;
+                      nextLabel = stepDetail || 'Nhận dạng…';
+                      nextDetail = stepDetail
+                        ? `Đang nhận dạng qua ${stepDetail}...`
+                        : 'Đang nhận dạng giọng nói...';
+                      nextSteps = advanceSteps(it.steps, 'asr', { stepDetail });
+                    } else if (stage === 'done') {
+                      const segCount = typeof evt.segments === 'number' ? evt.segments : undefined;
+                      nextPct = op === 'process' ? 34 : 96;
+                      nextKnown = true;
+                      nextLabel = segCount !== undefined ? `${segCount} câu` : 'Hoàn tất';
+                      nextDetail = segCount !== undefined ? `Đã tách ${segCount} câu phụ đề` : nextDetail;
+                      nextSteps = advanceSteps(it.steps, op === 'process' ? 'asr' : 'done', {
+                        markDone: op === 'process',
+                        stepDetail: segCount !== undefined ? `${segCount} câu` : undefined,
+                      });
+                    }
+                  } else if (evt.op === 'translate') {
+                    if (stage === 'condense') {
+                      const dText = done !== undefined && total ? `${done}/${total}` : '';
+                      nextPct = Math.max(it.pct, 94);
+                      nextKnown = true;
+                      nextLabel = dText ? `Rút gọn ${dText}` : 'Rút gọn…';
+                      nextDetail = dText ? `Đang rút gọn câu (${dText})...` : 'Đang rút gọn câu...';
+                      nextSteps = advanceSteps(it.steps, 'done', { stepDetail: dText || undefined });
+                    } else if (done !== undefined && total && total > 0) {
+                      const dText = `${done}/${total}`;
+                      nextPct =
+                        op === 'process'
+                          ? Math.round(35 + (done / total) * 18)
+                          : Math.min(94, Math.max(it.pct, Math.round(18 + (done / total) * 74)));
+                      nextKnown = true;
+                      nextLabel = `Dịch ${dText}`;
+                      nextDetail =
+                        it.detail && /Translating chunk/i.test(it.detail)
+                          ? it.detail
+                          : `Đang dịch (${dText})...`;
+                      nextSteps = advanceSteps(it.steps, 'translate', { stepDetail: dText });
+                    } else {
+                      nextSteps = advanceSteps(it.steps, 'translate');
+                      nextLabel = 'Đang dịch…';
+                    }
+                  } else if (evt.op === 'tts-batch' || evt.op === 'tts') {
+                    const dText = done !== undefined && total ? `${done}/${total}` : undefined;
+                    const subPct =
+                      op === 'process'
+                        ? done !== undefined && total && total > 0
+                          ? Math.round(55 + (done / total) * 20)
+                          : Number.isFinite(pct) && pct > 0
+                            ? Math.round(55 + (pct / 100) * 20)
+                            : 58
+                        : done !== undefined && total && total > 0
+                          ? Math.round(10 + (done / total) * 85)
+                          : Number.isFinite(pct) && pct > 0
+                            ? Math.round(pct)
+                            : it.pct;
+                    nextPct = Math.min(96, Math.max(it.pct, subPct));
+                    nextKnown = true;
+                    nextLabel = dText ? `TTS ${dText}` : 'Tạo giọng…';
+                    nextDetail = evt.message
+                      ? String(evt.message)
+                      : dText
+                        ? `Đang tạo giọng TTS (${dText})...`
+                        : 'Đang tạo giọng đọc TTS...';
+                    nextSteps = advanceSteps(it.steps, 'tts', { stepDetail: dText });
+                  } else if (evt.op === 'export') {
+                    const safePct = Number.isFinite(pct) && pct > 0 ? Math.min(99, Math.round(pct)) : it.pct;
+                    nextPct = safePct;
+                    nextKnown = Number.isFinite(pct) && pct > 0;
+                    const meta = [evt.fps ? `${evt.fps} fps` : '', evt.speed ? `${evt.speed}x` : '']
+                      .filter(Boolean)
+                      .join(' · ');
+                    nextLabel = nextKnown ? `${safePct}%` : 'Render…';
+                    nextDetail = evt.message
+                      ? String(evt.message)
+                      : meta
+                        ? `Đang xuất video (${meta})`
+                        : stage
+                          ? `Đang xuất video (${stage})...`
+                          : 'Đang xuất video...';
+                    nextSteps = advanceSteps(it.steps, 'export', {
+                      stepDetail: nextKnown ? `${safePct}%` : undefined,
+                    });
+                  } else if (evt.op === 'pipeline') {
+                    const stageMap: Record<string, string> = {
+                      init: 'denoise',
+                      denoise: 'denoise',
+                      transcribe: 'asr',
+                      asr: 'asr',
+                      translate: 'translate',
+                      tts: 'tts',
+                    };
+                    if (stage === 'done') {
+                      nextPct = 100;
+                      nextKnown = true;
+                      nextLabel = 'Hoàn tất';
+                      nextDetail = evt.message ? String(evt.message) : 'Hoàn tất xử lý video';
+                      nextSteps = it.steps?.map((s) => ({ ...s, status: 'done' as const }));
+                    } else if (stageMap[stage]) {
+                      if (Number.isFinite(pct) && pct > 0) {
+                        nextPct = Math.min(99, Math.max(it.pct, pct));
+                        nextKnown = true;
+                      }
+                      nextDetail = evt.message ? String(evt.message) : nextDetail;
+                      nextSteps = advanceSteps(it.steps, stageMap[stage]);
+                    }
+                  } else if (Number.isFinite(pct) && pct > 0) {
+                    nextPct = Math.min(99, Math.max(it.pct, pct));
+                    nextKnown = true;
+                    if (evt.message) nextDetail = String(evt.message);
+                  }
+
+                  return {
+                    ...it,
+                    pct: nextPct,
+                    pctKnown: nextKnown,
+                    label: nextLabel,
+                    detail: nextDetail,
+                    steps: nextSteps,
+                  };
+                }),
+              };
+            });
+          }
+        }
         if (evt.op === 'export') {
           setExportProgress({
             pct: Number.isFinite(pct) ? pct : 0,
@@ -502,7 +791,114 @@ export default function App() {
       })
       .catch(() => {});
     loadVoices();
+    api
+      .getBatchSession()
+      .then((res) => {
+        if (res.corrupt) {
+          message.warning('File phiên batch bị hỏng — đã tạo phiên mới.');
+        }
+        if (res.session) {
+          // Always start with batch off after reload, keeping saved list ready to restore (matching reference)
+          setBatchSession({ ...res.session, active: false });
+        }
+        if (res.exists) {
+          setBatchStatuses(res.exists);
+        }
+      })
+      .catch(() => {});
   }, [loadVoices]);
+
+  const persistBatchSession = useCallback((next: BatchSession, immediate = false) => {
+    setBatchSession(next);
+    batchSessionRef.current = next;
+    if (batchSaveTimerRef.current !== null) {
+      window.clearTimeout(batchSaveTimerRef.current);
+      batchSaveTimerRef.current = null;
+    }
+    const doSave = () => {
+      api.saveBatchSession(next).catch(() => {});
+    };
+    if (immediate) doSave();
+    else batchSaveTimerRef.current = window.setTimeout(doSave, 300);
+  }, []);
+
+  const refreshBatchStatuses = useCallback(async (paths: string[], probe = true) => {
+    if (!paths.length) return;
+    try {
+      const res = await api.getBatchVideoStatus(paths, probe);
+      if (res.statuses) {
+        setBatchStatuses((prev) => ({ ...prev, ...res.statuses }));
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  const isBatchQueueActive = useMemo(
+    () =>
+      Boolean(
+        batchQueue &&
+          (batchQueue.status === 'running' ||
+            batchQueue.status === 'paused' ||
+            batchQueue.status === 'stopping'),
+      ),
+    [batchQueue],
+  );
+
+  const activeBatchIndex = useMemo(() => {
+    if (!batchSession.active || !videoPath) return -1;
+    const key = normBatchKey(videoPath);
+    return batchSession.videos.findIndex((v) => normBatchKey(v.path) === key);
+  }, [batchSession.active, batchSession.videos, videoPath]);
+
+  const batchActiveItemStatus = useMemo(() => {
+    if (!batchSession.active || !batchQueue || !videoPath) return null;
+    if (batchQueue.status === 'finished') return null;
+    const key = normBatchKey(videoPath);
+    return batchQueue.items.find((it) => normBatchKey(it.path) === key) || null;
+  }, [batchSession.active, batchQueue, videoPath]);
+
+  // Capture live sample config when editing the sample video in sample mode
+  const captureCurrentSampleConfig = useCallback((): BatchSampleConfig => {
+    return buildSampleConfig({
+      voiceId: voiceIdRef.current,
+      ttsSpeed: ttsSpeedRef.current,
+      fitMode: fitModeRef.current,
+      globalVoiceRate: globalVoiceRateRef.current,
+      videoVolume: videoVolumeRef.current,
+      ttsVolume: ttsVolumeRef.current,
+      aspectRatio: aspectRatioRef.current,
+      segments: segmentsRef.current,
+      exportOptions: batchSessionRef.current.sampleConfig?.exportOptions ?? null,
+    });
+  }, []);
+
+  const batchSampleIsCurrent =
+    batchSession.active &&
+    batchSession.mode === 'sample' &&
+    Boolean(videoPath) &&
+    normBatchKey(videoPath) === normBatchKey(batchSession.samplePath || '');
+
+  useEffect(() => {
+    if (!batchSampleIsCurrent) return;
+    const timer = window.setTimeout(() => {
+      const cfg = captureCurrentSampleConfig();
+      const cur = batchSessionRef.current;
+      persistBatchSession({ ...cur, sampleConfig: cfg });
+    }, 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    batchSampleIsCurrent,
+    voiceId,
+    ttsSpeed,
+    fitMode,
+    globalVoiceRate,
+    videoVolume,
+    ttsVolume,
+    aspectRatio,
+    segments,
+  ]);
 
   const selectedVoice = useMemo(
     () => voices.find((v) => v.voiceId === voiceId) || null,
@@ -665,7 +1061,984 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [videoPath, segments, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
-  const handleExportSubs = async (format: 'srt' | 'vtt', lang: 'translation' | 'original') => {
+  const addBatchPaths = useCallback(
+    async (rawPaths: string[]) => {
+      const cur = batchSessionRef.current;
+      const existingKeys = new Set(cur.videos.map((v) => normBatchKey(v.path)));
+      const toAdd: string[] = [];
+      let duplicates = 0;
+
+      // Auto-include the currently open video first if the batch is empty
+      if (cur.videos.length === 0 && videoPathRef.current) {
+        const vk = normBatchKey(videoPathRef.current);
+        if (!rawPaths.some((p) => normBatchKey(p) === vk) && !existingKeys.has(vk)) {
+          existingKeys.add(vk);
+          toAdd.push(videoPathRef.current);
+        }
+      }
+
+      for (const p of rawPaths) {
+        const clean = (p || '').trim();
+        if (!clean) continue;
+        const k = normBatchKey(clean);
+        if (existingKeys.has(k)) {
+          duplicates += 1;
+          continue;
+        }
+        existingKeys.add(k);
+        toAdd.push(clean);
+      }
+
+      if (toAdd.length === 0) {
+        if (duplicates > 0) message.info(`${duplicates} video đã có trong batch.`);
+        return;
+      }
+
+      const now = Date.now();
+      const nextVideos = [
+        ...cur.videos,
+        ...toAdd.map((p) => ({ path: p, addedAt: now })),
+      ];
+      const nextSession: BatchSession = {
+        ...cur,
+        active: true,
+        videos: nextVideos,
+        samplePath: cur.samplePath || videoPathRef.current || nextVideos[0]?.path || null,
+      };
+      persistBatchSession(nextSession, true);
+      refreshBatchStatuses(toAdd, true);
+      if (duplicates > 0) {
+        message.success(`Đã thêm ${toAdd.length} video · bỏ qua ${duplicates} trùng.`);
+      } else {
+        message.success(`Đã thêm ${toAdd.length} video vào batch.`);
+      }
+      // If no video is open yet, open the first added one
+      if (!videoPathRef.current && toAdd[0]) {
+        await openVideoPath(toAdd[0]);
+      }
+    },
+    [persistBatchSession, refreshBatchStatuses, openVideoPath],
+  );
+
+  const handleBatchAddVideos = useCallback(async () => {
+    try {
+      const res = await api.openVideoDialog(true);
+      const list = Array.isArray(res.filePaths)
+        ? res.filePaths
+        : res.filePath
+          ? [res.filePath]
+          : [];
+      if (list.length > 0) {
+        await addBatchPaths(list);
+      }
+    } catch {
+      setBatchAddManualInput('');
+      setBatchAddManualOpen(true);
+    }
+  }, [addBatchPaths]);
+
+  const handleToggleBatch = useCallback(() => {
+    const cur = batchSessionRef.current;
+    if (cur.active) {
+      if (isBatchQueueActive) {
+        message.warning('Hàng đợi đang chạy — hãy hủy hàng đợi trước khi tắt Batch Mode.');
+        return;
+      }
+      setConfirmState({
+        title: 'Tắt Batch Mode?',
+        content: 'Danh sách video và cấu hình video mẫu được lưu lại — bật lại để tiếp tục.',
+        okText: 'Tắt Batch Mode',
+        onConfirm: () => {
+          persistBatchSession({ ...batchSessionRef.current, active: false }, true);
+        },
+      });
+      return;
+    }
+
+    if (cur.videos.length >= 1) {
+      setBatchRestoreOpen(true);
+      return;
+    }
+
+    const initialVideos = videoPathRef.current
+      ? [{ path: videoPathRef.current, addedAt: Date.now() }]
+      : [];
+    const next: BatchSession = {
+      ...emptyBatchSession(),
+      active: true,
+      mode: 'independent',
+      samplePath: videoPathRef.current || null,
+      videos: initialVideos,
+    };
+    persistBatchSession(next, true);
+    if (initialVideos.length > 0) {
+      refreshBatchStatuses(initialVideos.map((v) => v.path), true);
+    }
+    message.success('Đã bật Batch Mode — bấm + ở thanh VIDEO để thêm nhiều video.');
+  }, [isBatchQueueActive, persistBatchSession, refreshBatchStatuses]);
+
+  const handleChangeBatchMode = useCallback(
+    (nextMode: BatchMode) => {
+      if (isBatchQueueActive) {
+        message.warning('Chờ hàng đợi xong hoặc hủy trước khi đổi chế độ.');
+        return;
+      }
+      const cur = batchSessionRef.current;
+      if (nextMode === 'independent') {
+        persistBatchSession({ ...cur, mode: 'independent' }, true);
+        message.info('Chế độ Độc lập — mỗi video giữ cấu hình riêng.');
+        return;
+      }
+      if (cur.videos.length === 0) {
+        persistBatchSession(
+          {
+            ...cur,
+            mode: 'sample',
+            samplePath: videoPathRef.current || null,
+            sampleConfig: captureCurrentSampleConfig(),
+          },
+          true,
+        );
+        message.success('Đã bật chế độ Video mẫu.');
+        return;
+      }
+      setBatchSampleChoice(cur.samplePath || videoPathRef.current || cur.videos[0].path);
+      setBatchSamplePickerOpen(true);
+    },
+    [isBatchQueueActive, persistBatchSession, captureCurrentSampleConfig],
+  );
+
+  const handleBatchSetSample = useCallback(
+    async (samplePath: string) => {
+      const cur = batchSessionRef.current;
+      const cfg =
+        normBatchKey(samplePath) === normBatchKey(videoPathRef.current)
+          ? captureCurrentSampleConfig()
+          : cur.sampleConfig || captureCurrentSampleConfig();
+      persistBatchSession(
+        {
+          ...cur,
+          mode: 'sample',
+          samplePath,
+          sampleConfig: cfg,
+        },
+        true,
+      );
+      message.success(`Đã đặt video mẫu: ${baseName(samplePath)}`);
+    },
+    [captureCurrentSampleConfig, persistBatchSession],
+  );
+
+  const handleBatchRemoveVideo = useCallback(
+    (targetPath: string) => {
+      const cur = batchSessionRef.current;
+      const targetKey = normBatchKey(targetPath);
+      const isSample = normBatchKey(cur.samplePath || '') === targetKey;
+      const remaining = cur.videos.filter((v) => normBatchKey(v.path) !== targetKey);
+      const nextSample = isSample ? remaining[0]?.path || null : cur.samplePath;
+      setConfirmState({
+        title: 'Xóa video khỏi batch?',
+        content: isSample
+          ? `Xóa "${baseName(targetPath)}" khỏi batch? Không xóa file gốc. "${nextSample ? baseName(nextSample) : 'video khác'}" sẽ thành video mẫu mới.`
+          : `Xóa "${baseName(targetPath)}" khỏi batch? Không xóa file gốc hay dữ liệu chỉnh sửa.`,
+        okText: 'Xóa khỏi batch',
+        onConfirm: () => {
+          persistBatchSession(
+            {
+              ...batchSessionRef.current,
+              videos: remaining,
+              samplePath: nextSample,
+            },
+            true,
+          );
+        },
+      });
+    },
+    [persistBatchSession],
+  );
+
+  const handleBatchRelinkVideo = useCallback(
+    async (oldPath: string) => {
+      try {
+        const res = await api.openVideoDialog(false);
+        if (!res.filePath) return;
+        const out = await api.relinkBatchVideo(oldPath, res.filePath);
+        if (out.session) {
+          setBatchSession(out.session);
+          batchSessionRef.current = out.session;
+        }
+        if (out.status) {
+          setBatchStatuses((prev) => ({ ...prev, [res.filePath!]: out.status }));
+        }
+        message.success(`Đã chọn lại file: ${baseName(res.filePath)}`);
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : 'Chọn lại file thất bại');
+      }
+    },
+    [],
+  );
+
+  const handleBatchSelectVideo = useCallback(
+    async (targetPath: string) => {
+      if (normBatchKey(targetPath) === normBatchKey(videoPathRef.current)) return;
+      if (busyOp === 'export') {
+        message.warning('Đang xuất video hiện tại — chờ xong hoặc hủy trước khi chuyển.');
+        return;
+      }
+      setBatchSwitchingPath(targetPath);
+      try {
+        // Save current video project & capture sample config if leaving sample video
+        if (videoPathRef.current) {
+          await api
+            .autoSaveProject(videoPathRef.current, {
+              videoPath: videoPathRef.current,
+              segments: segmentsRef.current,
+              voiceId: voiceIdRef.current,
+              ttsSpeed: ttsSpeedRef.current,
+              fitMode: fitModeRef.current,
+              globalVoiceRate: globalVoiceRateRef.current,
+              videoVolume: videoVolumeRef.current,
+              ttsVolume: ttsVolumeRef.current,
+              aspectRatio: aspectRatioRef.current,
+            })
+            .catch(() => {});
+          const cur = batchSessionRef.current;
+          if (
+            cur.mode === 'sample' &&
+            normBatchKey(videoPathRef.current) === normBatchKey(cur.samplePath || '')
+          ) {
+            const cfg = captureCurrentSampleConfig();
+            persistBatchSession({ ...cur, sampleConfig: cfg });
+          }
+        }
+
+        await openVideoPath(targetPath);
+
+        // Apply sample config automatically when switching to a non-sample video in sample mode
+        const curAfter = batchSessionRef.current;
+        if (
+          curAfter.mode === 'sample' &&
+          curAfter.sampleConfig &&
+          normBatchKey(targetPath) !== normBatchKey(curAfter.samplePath || '')
+        ) {
+          const cfg = curAfter.sampleConfig;
+          setVoiceId(cfg.voiceId);
+          setTtsSpeed(cfg.ttsSpeed);
+          setFitMode(cfg.fitMode);
+          setGlobalVoiceRate(cfg.globalVoiceRate);
+          setVideoVolume(cfg.videoVolume);
+          setTtsVolume(cfg.ttsVolume);
+          setAspectRatio(cfg.aspectRatio);
+          if (cfg.subtitleStyle) {
+            setSegments((prev) => applySubtitleStyleToSegments(prev, cfg.subtitleStyle));
+          }
+          message.info('Đã áp dụng cấu hình từ video mẫu.');
+        }
+      } finally {
+        setBatchSwitchingPath(null);
+      }
+    },
+    [busyOp, captureCurrentSampleConfig, persistBatchSession, openVideoPath],
+  );
+
+  // Batch sequential queue runner (supports process, asr, translate, translateMissing, tts, ttsMissing, export, subs)
+  const executeBatchItem = useCallback(
+    async (
+      op: BatchOp,
+      item: BatchQueueItem,
+      isCancelled: () => boolean,
+    ): Promise<{ outputPath?: string; warnings?: string[] }> => {
+      const targetPath = item.path;
+      const isCurrentOpen = normBatchKey(targetPath) === normBatchKey(videoPathRef.current);
+      const curSettings = settingsRef.current;
+      const curSession = batchSessionRef.current;
+      const sampleCfg =
+        curSession.mode === 'sample'
+          ? batchExtraRef.current.sampleConfig || curSession.sampleConfig
+          : null;
+
+      const updateItem = (patch: Partial<BatchQueueItem>) => {
+        setBatchQueue((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            items: prev.items.map((it) => (it.path === targetPath ? { ...it, ...patch } : it)),
+          };
+        });
+      };
+
+      const loadTargetProject = async () => {
+        const proj = await api.importVideoProject(targetPath);
+        const pd = (proj.projectData || {}) as Record<string, unknown>;
+        const segs: Segment[] = isCurrentOpen
+          ? segmentsRef.current
+          : Array.isArray(pd.segments)
+            ? (pd.segments as Segment[])
+            : [];
+        return {
+          dataDir: proj.dataDir || '',
+          projectData: pd,
+          segments: segs,
+          voiceId: sampleCfg?.voiceId || (typeof pd.voiceId === 'string' && pd.voiceId) || voiceIdRef.current,
+          ttsSpeed: sampleCfg?.ttsSpeed ?? (typeof pd.ttsSpeed === 'number' ? pd.ttsSpeed : ttsSpeedRef.current),
+          fitMode:
+            sampleCfg?.fitMode ||
+            (pd.fitMode === 'natural_flow' || pd.fitMode === 'speed_up_tts' || pd.fitMode === 'stretch_video'
+              ? pd.fitMode
+              : fitModeRef.current),
+          globalVoiceRate:
+            sampleCfg?.globalVoiceRate ??
+            (typeof pd.globalVoiceRate === 'number' ? pd.globalVoiceRate : globalVoiceRateRef.current),
+          videoVolume:
+            sampleCfg?.videoVolume ??
+            (typeof pd.videoVolume === 'number' ? pd.videoVolume : videoVolumeRef.current),
+          ttsVolume:
+            sampleCfg?.ttsVolume ??
+            (typeof pd.ttsVolume === 'number' ? pd.ttsVolume : ttsVolumeRef.current),
+        };
+      };
+
+      const saveTargetProject = async (
+        proj: Awaited<ReturnType<typeof loadTargetProject>>,
+        nextSegments: Segment[],
+      ) => {
+        const styled = sampleCfg?.subtitleStyle
+          ? applySubtitleStyleToSegments(nextSegments, sampleCfg.subtitleStyle)
+          : nextSegments;
+        await api.autoSaveProject(targetPath, {
+          ...proj.projectData,
+          videoPath: targetPath,
+          segments: styled,
+          voiceId: proj.voiceId,
+          ttsSpeed: proj.ttsSpeed,
+          fitMode: proj.fitMode,
+          globalVoiceRate: proj.globalVoiceRate,
+          videoVolume: proj.videoVolume,
+          ttsVolume: proj.ttsVolume,
+        });
+        if (normBatchKey(targetPath) === normBatchKey(videoPathRef.current)) {
+          setSegments(styled);
+        }
+        return styled;
+      };
+
+      const getModel = () => {
+        const p = String(curSettings.translateProvider || 'custom').toLowerCase();
+        const fieldByProvider: Record<string, keyof AppSettings> = {
+          custom: 'customModel',
+          deepseek: 'deepseekModel',
+          gemini: 'geminiModel',
+          openai: 'chatgptModel',
+          grok: 'grokModel',
+          groq: 'groqModel',
+        };
+        return String(curSettings[fieldByProvider[p] || 'deepseekModel'] || '');
+      };
+
+      const opId = uid(`b_${op}`);
+      batchActiveOpIdRef.current = opId;
+      batchActiveOpTypeRef.current = op;
+      batchActivePathRef.current = targetPath;
+      const initialSteps = createBatchItemSteps(op, {
+        engineLabel: formatAsrEngineName(curSettings.transcribeEngine || 'auto'),
+        providerLabel: String(curSettings.translateProvider || 'custom'),
+      });
+      updateItem({
+        opId,
+        label: 'Đang chuẩn bị…',
+        detail:
+          op === 'asr' || op === 'process'
+            ? 'Đang tách âm & lọc nhiễu audio...'
+            : 'Đang khởi tạo tác vụ...',
+        pct: 5,
+        pctKnown: true,
+        steps: initialSteps,
+      });
+
+      if (op === 'subs') {
+        const subsCfg = batchExtraRef.current.subs;
+        if (!subsCfg) throw new Error('Thiếu cấu hình xuất phụ đề.');
+        const proj = await loadTargetProject();
+        if (!proj.segments.length) throw new Error('Chưa nhận dạng — không có phụ đề để xuất.');
+        const content = exportSubtitlesText(proj.segments, subsCfg.format, subsCfg.lang);
+        if (!content.trim() || content.trim() === 'WEBVTT') {
+          throw new Error('Không có nội dung phụ đề cho lựa chọn này.');
+        }
+        const stem = baseName(targetPath).replace(/\.[^.]+$/, '');
+        const tag = subsCfg.lang === 'translation' ? 'translated' : 'original';
+        const candidate = joinPath(subsCfg.folderPath, `${stem}.${tag}.${subsCfg.format}`);
+        const resolved = await api.resolveOutputPath(candidate).catch(() => ({ outputPath: candidate }));
+        await api.saveSubtitles(resolved.outputPath, content);
+        updateItem({ pct: 100, pctKnown: true, label: 'Xong' });
+        return { outputPath: resolved.outputPath };
+      }
+
+      if (op === 'process') {
+        const proj = await loadTargetProject();
+        updateItem({ label: 'Đang chạy pipeline…', pct: 5, pctKnown: true });
+        const res = await api.runPipeline({
+          opId,
+          videoPath: targetPath,
+          sourceLang: curSettings.translateSourceLang || 'auto',
+          targetLang: curSettings.translateTargetLang || 'vi',
+          transcribeEngine: curSettings.transcribeEngine || 'auto',
+          preset: curSettings.translatePromptPreset || 'default',
+          provider: curSettings.translateProvider || 'custom',
+          model: getModel(),
+          parallelJobs: curSettings.translateParallelJobs || 6,
+          voiceId: proj.voiceId,
+          ttsSpeed: proj.ttsSpeed,
+          fitMode: proj.fitMode,
+          voiceRate: proj.globalVoiceRate,
+          videoVolume: proj.videoVolume,
+          ttsVolume: proj.ttsVolume,
+          skipExport: true,
+          initialSegments: proj.segments.length > 0 ? proj.segments : undefined,
+        });
+        if (res.cancelled || isCancelled()) throw new Error('Đã hủy');
+        if (Array.isArray(res.segments)) {
+          await saveTargetProject(proj, res.segments);
+          if (normBatchKey(targetPath) === normBatchKey(videoPathRef.current) && res.timingPlan) {
+            setTimingPlan(res.timingPlan);
+          }
+        }
+        refreshBatchStatuses([targetPath], false);
+        return {};
+      }
+
+      if (op === 'asr') {
+        const proj = await loadTargetProject();
+        updateItem({
+          label: 'Tách âm…',
+          detail: 'Đang tách âm & lọc nhiễu audio...',
+          pct: 12,
+          pctKnown: true,
+        });
+        const res = await api.transcribeVideo({
+          videoPath: targetPath,
+          sourceLang: curSettings.translateSourceLang || 'auto',
+          targetLang: curSettings.translateTargetLang || 'vi',
+          transcribeEngine: curSettings.transcribeEngine || 'auto',
+          opId,
+        });
+        if (isCancelled()) throw new Error('Đã hủy');
+        const norm: Segment[] = (res || []).map((s, i) => ({
+          id: String(s.id || i + 1),
+          startTime: Number(s.startTime || 0),
+          endTime: Number(s.endTime || 0),
+          text: String(s.text || ''),
+          translation: String(s.translation || ''),
+        }));
+        if (!norm.length) throw new Error('Không nhận dạng được câu phụ đề nào.');
+        await saveTargetProject(proj, norm);
+        refreshBatchStatuses([targetPath], false);
+        return {};
+      }
+
+      if (op === 'translate' || op === 'translateMissing') {
+        const proj = await loadTargetProject();
+        if (!proj.segments.length) throw new Error('Chưa nhận dạng phụ đề — hãy chạy Nhận dạng trước.');
+        const targetSegs =
+          op === 'translateMissing'
+            ? proj.segments.filter((s) => !(s.translation || '').trim())
+            : proj.segments;
+        if (op === 'translateMissing' && targetSegs.length === 0) {
+          return { warnings: ['Tất cả câu đã được dịch'] };
+        }
+        updateItem({
+          label: `Dịch (${targetSegs.length} câu)…`,
+          detail: `Đang chuẩn bị ngữ cảnh (${targetSegs.length} câu)...`,
+          pct: 12,
+          pctKnown: true,
+          steps: createBatchItemSteps(op, {
+            providerLabel: String(curSettings.translateProvider || 'custom'),
+            segCount: targetSegs.length,
+          }),
+        });
+        const res = await api.translateSegments({
+          segments: targetSegs,
+          targetLang: curSettings.translateTargetLang || 'vi',
+          sourceLang: curSettings.translateSourceLang || 'auto',
+          preset: curSettings.translatePromptPreset || 'default',
+          model: getModel(),
+          provider: String(curSettings.translateProvider || 'custom').toLowerCase(),
+          parallelJobs: Number(curSettings.translateParallelJobs || 6),
+          videoPath: targetPath,
+          opId,
+        });
+        if (isCancelled()) throw new Error('Đã hủy');
+        const translations = res.translations || [];
+        const ids = res.ids || [];
+        const dubbing = res.dubbing || {};
+        const byId = new Map<string, string>();
+        ids.forEach((id, idx) => {
+          if (idx < translations.length) byId.set(String(id), translations[idx]);
+        });
+        const merged = proj.segments.map((seg) => {
+          const tIdx = targetSegs.findIndex((x) => x.id === seg.id);
+          if (tIdx < 0) return seg;
+          const t = byId.get(String(seg.id)) ?? translations[tIdx] ?? seg.translation;
+          return { ...seg, translation: t, subtitleText: t, dubbingText: dubbing[String(seg.id)] || t };
+        });
+        await saveTargetProject(proj, merged);
+        refreshBatchStatuses([targetPath], false);
+        return {};
+      }
+
+      if (op === 'tts' || op === 'ttsMissing') {
+        const proj = await loadTargetProject();
+        if (!proj.segments.length) throw new Error('Chưa có phụ đề để tạo giọng đọc.');
+        const targetSegs =
+          op === 'ttsMissing' ? proj.segments.filter((s) => !s.audioPath) : proj.segments;
+        if (targetSegs.length === 0) return { warnings: ['Tất cả câu đã có audio'] };
+        const outDir = proj.dataDir
+          ? joinPath(proj.dataDir, 'tts')
+          : joinPath(dirName(targetPath), 'paselsub_tts');
+
+        let updatedSegs = [...proj.segments];
+        if (proj.voiceId.startsWith('vieneu:')) {
+          updateItem({ label: `Đang tạo TTS (${targetSegs.length} câu)…`, pct: 5, pctKnown: true });
+          const ttsItems = targetSegs.map((s) => ({
+            id: s.id,
+            text: (s.dubbingText || s.translation || s.text || '.').trim() || '.',
+            voiceId: proj.voiceId,
+            destPath: joinPath(outDir, `tts_${s.id}.wav`),
+            speed: proj.ttsSpeed,
+            startTime: s.startTime,
+            endTime: s.endTime,
+          }));
+          const res = await api.generateTtsBatch({
+            opId,
+            language: curSettings.translateTargetLang || 'vi',
+            items: ttsItems,
+          });
+          if (res.cancelled || isCancelled()) throw new Error('Đã hủy');
+          const rMap = new Map(res.results.filter((r) => r.success).map((r) => [String(r.id), r]));
+          updatedSegs = updatedSegs.map((s) => {
+            const hit = rMap.get(String(s.id));
+            return hit ? { ...s, audioPath: hit.outputPath, audioDuration: hit.durationSeconds } : s;
+          });
+        } else {
+          let done = 0;
+          for (const s of targetSegs) {
+            if (isCancelled()) throw new Error('Đã hủy');
+            const txt = (s.dubbingText || s.translation || s.text || '').trim();
+            if (txt) {
+              const r = await api.generateTtsSingle({
+                text: txt,
+                voiceId: proj.voiceId,
+                destPath: joinPath(outDir, `tts_${s.id}.mp3`),
+                speed: proj.ttsSpeed,
+                opId,
+              });
+              updatedSegs = updatedSegs.map((x) =>
+                x.id === s.id
+                  ? { ...x, audioPath: r.outputPath, audioDuration: r.durationSeconds }
+                  : x,
+              );
+            }
+            done += 1;
+            const pct = Math.round((done / targetSegs.length) * 100);
+            updateItem({ pct, pctKnown: true, label: `TTS ${done}/${targetSegs.length}` });
+          }
+        }
+        await saveTargetProject(proj, updatedSegs);
+        refreshBatchStatuses([targetPath], false);
+        return {};
+      }
+
+      if (op === 'export') {
+        const expOpts = batchExtraRef.current.exportOptions;
+        if (!expOpts) throw new Error('Thiếu cấu hình xuất video.');
+        const proj = await loadTargetProject();
+        const styledSegs = sampleCfg?.subtitleStyle
+          ? applySubtitleStyleToSegments(proj.segments, sampleCfg.subtitleStyle)
+          : proj.segments;
+        const stem = baseName(targetPath).replace(/\.[^.]+$/, '');
+        const candidate = joinPath(expOpts.folderPath, `${stem}_paselsub.${expOpts.container}`);
+        const resolved = await api.resolveOutputPath(candidate).catch(() => ({ outputPath: candidate }));
+        updateItem({ label: 'Đang xuất video…', pct: 2, pctKnown: true });
+        const res = await api.exportVideo({
+          opId,
+          sourceVideo: targetPath,
+          outputFilePath: resolved.outputPath,
+          segments: styledSegs,
+          fitMode: expOpts.fitMode,
+          voiceRate: expOpts.voiceRate,
+          videoVolume: expOpts.videoVolume,
+          ttsVolume: expOpts.ttsVolume,
+          resolutionH: expOpts.resolutionH,
+          fps: expOpts.fps,
+          bitrateKbps: expOpts.bitrateKbps,
+          codec: expOpts.codec,
+          container: expOpts.container,
+          preset: expOpts.preset,
+          crf: expOpts.crf,
+          burnSubtitles: expOpts.burnSubtitles,
+          burnOverlays: expOpts.burnOverlays,
+          allowInfeasible: true,
+        });
+        if (res.cancelled || isCancelled()) throw new Error('Đã hủy');
+        if (!res.success || !res.outputFilePath) throw new Error('Xuất video thất bại.');
+        const cur = batchSessionRef.current;
+        persistBatchSession({
+          ...cur,
+          exportDone: { ...cur.exportDone, [targetPath]: res.outputFilePath },
+        });
+        return { outputPath: res.outputFilePath };
+      }
+
+      throw new Error(`Tác vụ không hỗ trợ: ${op}`);
+    },
+    [persistBatchSession, refreshBatchStatuses],
+  );
+
+  const driveBatchLoop = useCallback(
+    async (op: BatchOp, itemsSnapshot: BatchQueueItem[], errorPolicy: 'skip' | 'stop') => {
+      batchCancelRef.current = false;
+      let consecutiveErrors = 0;
+
+      for (let i = 0; i < itemsSnapshot.length; i++) {
+        const curQ = batchQueueRef.current;
+        if (!curQ || batchCancelRef.current) {
+          setBatchQueue((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'finished',
+                  currentPath: null,
+                  items: prev.items.map((it) =>
+                    it.status === 'pending' ? { ...it, status: 'cancelled' } : it,
+                  ),
+                }
+              : prev,
+          );
+          break;
+        }
+
+        const item = curQ.items[i];
+        if (!item || (item.status !== 'pending' && item.status !== 'running')) continue;
+
+        // Mark running
+        setBatchQueue((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'running',
+                currentPath: item.path,
+                items: prev.items.map((it) =>
+                  it.path === item.path
+                    ? { ...it, status: 'running', pct: 0, pctKnown: false, error: undefined, label: 'Đang chuẩn bị…' }
+                    : it,
+                ),
+              }
+            : prev,
+        );
+
+        try {
+          const result = await executeBatchItem(op, item, () => batchCancelRef.current);
+          consecutiveErrors = 0;
+          setBatchQueue((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((it) =>
+                    it.path === item.path
+                      ? {
+                          ...it,
+                          status: 'done',
+                          pct: 100,
+                          pctKnown: true,
+                          label: 'Xong',
+                          detail: undefined,
+                          steps: it.steps?.map((s) => ({ ...s, status: 'done' as const })),
+                          outputPath: result.outputPath ?? it.outputPath,
+                          warnings: result.warnings,
+                        }
+                      : it,
+                  ),
+                }
+              : prev,
+          );
+        } catch (err) {
+          const errClass = classifyBatchError(err);
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (errClass === 'cancelled' || batchCancelRef.current) {
+            setBatchQueue((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: 'finished',
+                    currentPath: null,
+                    items: prev.items.map((it) =>
+                      it.path === item.path
+                        ? { ...it, status: 'cancelled', label: 'Đã hủy' }
+                        : it.status === 'pending'
+                          ? { ...it, status: 'cancelled' }
+                          : it,
+                    ),
+                  }
+                : prev,
+            );
+            break;
+          }
+
+          consecutiveErrors += 1;
+          setBatchQueue((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((it) =>
+                    it.path === item.path
+                      ? {
+                          ...it,
+                          status: 'error',
+                          error: errMsg,
+                          label: 'Lỗi',
+                          steps: it.steps?.map((s) =>
+                            s.status === 'active' ? { ...s, status: 'error' as const } : s,
+                          ),
+                        }
+                      : it,
+                  ),
+                }
+              : prev,
+          );
+
+          if (errorPolicy === 'stop') {
+            setBatchQueue((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: 'finished',
+                    currentPath: null,
+                    items: prev.items.map((it) =>
+                      it.status === 'pending' ? { ...it, status: 'skipped', skipReason: 'Dừng do có video lỗi' } : it,
+                    ),
+                  }
+                : prev,
+            );
+            break;
+          }
+
+          // Match reference behavior: pause automatically after 3 consecutive failures
+          const hasRemaining = (batchQueueRef.current?.items || []).some(
+            (it, idx) => idx > i && it.status === 'pending',
+          );
+          if (consecutiveErrors >= 3 && hasRemaining) {
+            consecutiveErrors = 0;
+            setBatchQueue((prev) =>
+              prev
+                ? { ...prev, status: 'paused', pausedClass: errClass === 'network' ? 'network' : 'unknown' }
+                : prev,
+            );
+            await new Promise<void>((resolve) => {
+              batchPauseResumeRef.current = resolve;
+            });
+            batchPauseResumeRef.current = null;
+          }
+        }
+      }
+
+      batchActiveOpIdRef.current = '';
+      batchActiveOpTypeRef.current = null;
+      batchActivePathRef.current = '';
+      setBatchQueue((prev) => {
+        if (!prev) return prev;
+        if (prev.status === 'finished') return prev;
+        const done = prev.items.filter((x) => x.status === 'done').length;
+        const errs = prev.items.filter((x) => x.status === 'error').length;
+        notification[errs > 0 ? 'warning' : 'success']({
+          message: `Hoàn tất hàng loạt (${done}/${prev.items.length})`,
+          description: errs > 0 ? `${errs} video gặp lỗi — mở hàng đợi để thử lại.` : 'Tất cả video đã xử lý xong.',
+          placement: 'topRight',
+          duration: 6,
+        });
+        return { ...prev, status: 'finished', currentPath: null };
+      });
+    },
+    [executeBatchItem],
+  );
+
+  const startBatchQueue = useCallback(
+    async (
+      op: BatchOp,
+      opts?: {
+        exportOptions?: BatchExportOptions;
+        subs?: { format: 'srt' | 'vtt'; lang: 'translation' | 'original'; folderPath: string };
+      },
+    ) => {
+      if (isBatchQueueActive) {
+        message.warning('Đang có hàng đợi batch chạy — chờ hoàn tất hoặc hủy trước.');
+        return;
+      }
+      const cur = batchSessionRef.current;
+      if (!cur.videos.length) {
+        message.warning('Chưa có video nào trong batch.');
+        return;
+      }
+      if (cur.mode === 'sample' && videoPathRef.current && normBatchKey(videoPathRef.current) === normBatchKey(cur.samplePath || '')) {
+        const cfg = captureCurrentSampleConfig();
+        persistBatchSession({ ...cur, sampleConfig: cfg });
+        batchExtraRef.current.sampleConfig = cfg;
+      } else {
+        batchExtraRef.current.sampleConfig = cur.sampleConfig;
+      }
+      batchExtraRef.current.exportOptions = opts?.exportOptions;
+      batchExtraRef.current.subs = opts?.subs;
+
+      // Save currently open video edits first so batch reads latest segments
+      if (videoPathRef.current && segmentsRef.current.length > 0) {
+        await api
+          .autoSaveProject(videoPathRef.current, {
+            videoPath: videoPathRef.current,
+            segments: segmentsRef.current,
+            voiceId: voiceIdRef.current,
+            ttsSpeed: ttsSpeedRef.current,
+            fitMode: fitModeRef.current,
+            globalVoiceRate: globalVoiceRateRef.current,
+            videoVolume: videoVolumeRef.current,
+            ttsVolume: ttsVolumeRef.current,
+            aspectRatio: aspectRatioRef.current,
+          })
+          .catch(() => {});
+      }
+
+      const items: BatchQueueItem[] = cur.videos.map((v) => ({
+        path: v.path,
+        name: baseName(v.path),
+        status: 'pending',
+        pct: 0,
+        pctKnown: false,
+      }));
+      const errorPolicy = opts?.exportOptions?.onError || 'skip';
+      const newQueue: BatchQueueState = {
+        op,
+        opLabel: op,
+        mode: cur.mode,
+        errorPolicy,
+        status: 'running',
+        startedAt: Date.now(),
+        currentPath: null,
+        items,
+      };
+      setBatchQueue(newQueue);
+      batchQueueRef.current = newQueue;
+      setBatchQueueModalOpen(true);
+      driveBatchLoop(op, items, errorPolicy);
+    },
+    [isBatchQueueActive, captureCurrentSampleConfig, persistBatchSession, driveBatchLoop],
+  );
+
+  const handleCancelBatchQueue = useCallback(() => {
+    batchCancelRef.current = true;
+    setBatchQueue((prev) => (prev ? { ...prev, status: 'stopping' } : prev));
+    const opId = batchActiveOpIdRef.current;
+    const opType = batchActiveOpTypeRef.current;
+    if (opId && opType) {
+      if (opType === 'process') api.cancelPipeline(opId).catch(() => {});
+      else if (opType === 'asr') api.cancelTranscribe(opId).catch(() => {});
+      else if (opType === 'translate' || opType === 'translateMissing') api.cancelTranslate(opId).catch(() => {});
+      else if (opType === 'tts' || opType === 'ttsMissing') api.cancelTts(opId).catch(() => {});
+      else if (opType === 'export') api.cancelExport(opId).catch(() => {});
+    }
+    if (batchPauseResumeRef.current) {
+      batchPauseResumeRef.current();
+      batchPauseResumeRef.current = null;
+    }
+  }, []);
+
+  const handleResumeBatchQueue = useCallback(() => {
+    setBatchQueue((prev) => (prev ? { ...prev, status: 'running', pausedClass: undefined } : prev));
+    if (batchPauseResumeRef.current) {
+      batchPauseResumeRef.current();
+      batchPauseResumeRef.current = null;
+    }
+  }, []);
+
+  const handleRetryBatchItem = useCallback(
+    async (targetPath: string) => {
+      const curQ = batchQueueRef.current;
+      if (!curQ || isBatchQueueActive) return;
+      const item = curQ.items.find((it) => it.path === targetPath);
+      if (!item) return;
+
+      batchCancelRef.current = false;
+      setBatchQueue((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'running',
+              currentPath: targetPath,
+              items: prev.items.map((it) =>
+                it.path === targetPath
+                  ? { ...it, status: 'running', pct: 0, pctKnown: false, error: undefined, label: 'Thử lại…' }
+                  : it,
+              ),
+            }
+          : prev,
+      );
+      try {
+        const res = await executeBatchItem(curQ.op, item, () => batchCancelRef.current);
+        setBatchQueue((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'finished',
+                currentPath: null,
+                items: prev.items.map((it) =>
+                  it.path === targetPath
+                    ? {
+                        ...it,
+                        status: 'done',
+                        pct: 100,
+                        pctKnown: true,
+                        label: 'Xong',
+                        outputPath: res.outputPath ?? it.outputPath,
+                      }
+                    : it,
+                ),
+              }
+            : prev,
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setBatchQueue((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'finished',
+                currentPath: null,
+                items: prev.items.map((it) =>
+                  it.path === targetPath ? { ...it, status: 'error', error: errMsg, label: 'Lỗi' } : it,
+                ),
+              }
+            : prev,
+        );
+      } finally {
+        batchActiveOpIdRef.current = '';
+        batchActiveOpTypeRef.current = null;
+        batchActivePathRef.current = '';
+      }
+    },
+    [executeBatchItem, isBatchQueueActive],
+  );
+
+  const handleExportSubs = async (
+    format: 'srt' | 'vtt',
+    lang: 'translation' | 'original',
+    scope: 'current' | 'all' = 'current',
+  ) => {
+    if (scope === 'all' && batchSession.active && batchSession.videos.length > 0) {
+      try {
+        const dlg = await api.openFolderDialog();
+        if (!dlg.dirPath) return;
+        await startBatchQueue('subs', { subs: { format, lang, folderPath: dlg.dirPath } });
+      } catch {
+        message.warning('Không mở được hộp thoại chọn thư mục.');
+      }
+      return;
+    }
     if (segments.length === 0) return;
     const text = exportSubtitlesText(segments, format, lang);
     try {
@@ -1556,10 +2929,16 @@ export default function App() {
         onResetEdits={handleResetEdits}
         onSaveProject={handleSaveProject}
         onExportSubs={handleExportSubs}
-        onOpenExport={() => setExportOpen(true)}
+        onOpenExport={(scope = 'current') => {
+          setBatchExportMode(scope === 'all' && batchSession.active && batchSession.videos.length > 0);
+          setExportOpen(true);
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenLogs={() => setLogDrawerOpen(true)}
         hasSegments={segments.length > 0}
+        batchActive={batchSession.active}
+        batchCount={batchSession.videos.length}
+        batchIndex={activeBatchIndex}
       />
 
       {activeView === 'transcript' && (
@@ -1604,6 +2983,9 @@ export default function App() {
               onRevertAudio={handleRevertAudio}
               onRevertTranslate={handleRevertTranslate}
               onRevertTranscript={handleResetEdits}
+              batchActive={batchSession.active}
+              batchCount={batchSession.videos.length}
+              onBatchRunOp={(op) => startBatchQueue(op)}
             />
 
             <PreviewCanvas
@@ -1636,6 +3018,9 @@ export default function App() {
               }}
               seekRequest={seekRequest}
               playToggleSeq={playToggleSeq}
+              batchIsSample={batchSampleIsCurrent}
+              batchSwitchingPath={batchSwitchingPath}
+              batchItemStatus={batchActiveItemStatus}
             />
 
             <RightPanel
@@ -1689,6 +3074,21 @@ export default function App() {
             onTrimRight={trimSelectedRight}
             onDuplicateSelected={duplicateSelected}
             onDeleteSelected={() => selectedId && deleteSegment(selectedId)}
+            batchActive={batchSession.active}
+            batchMode={batchSession.mode}
+            batchSamplePath={batchSession.samplePath}
+            batchVideos={batchSession.videos}
+            batchStatuses={batchStatuses}
+            batchQueue={batchQueue}
+            batchSwitchingPath={batchSwitchingPath}
+            activeVideoPath={videoPath}
+            onToggleBatch={handleToggleBatch}
+            onChangeBatchMode={handleChangeBatchMode}
+            onBatchAddVideos={handleBatchAddVideos}
+            onBatchSelectVideo={handleBatchSelectVideo}
+            onBatchRemoveVideo={handleBatchRemoveVideo}
+            onBatchSetSample={handleBatchSetSample}
+            onBatchRelinkVideo={handleBatchRelinkVideo}
           />
         </main>
       )}
@@ -1735,7 +3135,10 @@ export default function App() {
 
       <ExportModal
         open={exportOpen}
-        onClose={() => setExportOpen(false)}
+        onClose={() => {
+          setExportOpen(false);
+          setBatchExportMode(false);
+        }}
         sourceVideo={videoPath}
         segments={segments}
         fitMode={fitMode}
@@ -1748,7 +3151,123 @@ export default function App() {
         onStartExport={handleStartExport}
         onCancelExport={handleCancelActive}
         lastExportedPath={lastExportedPath}
+        batchCount={batchExportMode ? batchSession.videos.length : 0}
+        onStartBatchExport={(opts) => {
+          setExportOpen(false);
+          setBatchExportMode(false);
+          startBatchQueue('export', { exportOptions: opts });
+        }}
       />
+
+      <BatchQueueModal
+        open={batchQueueModalOpen}
+        queue={batchQueue}
+        onCloseModal={() => setBatchQueueModalOpen(false)}
+        onOpenModal={() => setBatchQueueModalOpen(true)}
+        onCancelQueue={handleCancelBatchQueue}
+        onResumeQueue={handleResumeBatchQueue}
+        onRetryItem={handleRetryBatchItem}
+      />
+
+      <Modal
+        title="Khôi phục batch trước?"
+        open={batchRestoreOpen}
+        onCancel={() => setBatchRestoreOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setBatchRestoreOpen(false)}>
+            Hủy
+          </Button>,
+          <Button
+            key="new"
+            onClick={() => {
+              setBatchRestoreOpen(false);
+              const initialVideos = videoPathRef.current
+                ? [{ path: videoPathRef.current, addedAt: Date.now() }]
+                : [];
+              persistBatchSession(
+                {
+                  ...emptyBatchSession(),
+                  active: true,
+                  samplePath: videoPathRef.current || null,
+                  videos: initialVideos,
+                },
+                true,
+              );
+              if (initialVideos.length > 0) {
+                refreshBatchStatuses(initialVideos.map((v) => v.path), true);
+              }
+            }}
+          >
+            Tạo batch mới
+          </Button>,
+          <Button
+            key="restore"
+            type="primary"
+            onClick={() => {
+              setBatchRestoreOpen(false);
+              const cur = batchSessionRef.current;
+              persistBatchSession({ ...cur, active: true }, true);
+              refreshBatchStatuses(cur.videos.map((v) => v.path), true);
+            }}
+          >
+            Khôi phục ({batchSession.videos.length})
+          </Button>,
+        ]}
+      >
+        <p style={{ margin: 0, color: 'var(--ink-2)', fontSize: 13 }}>
+          Có batch trước với {batchSession.videos.length} video. Khôi phục để dùng tiếp, hay tạo batch mới?
+        </p>
+      </Modal>
+
+      <Modal
+        title="Chọn video mẫu"
+        open={batchSamplePickerOpen}
+        onCancel={() => setBatchSamplePickerOpen(false)}
+        onOk={() => {
+          setBatchSamplePickerOpen(false);
+          if (batchSampleChoice) {
+            handleBatchSetSample(batchSampleChoice);
+          }
+        }}
+        okText="Áp dụng chế độ Video mẫu"
+        cancelText="Hủy"
+      >
+        <p style={{ margin: '0 0 10px', color: 'var(--ink-2)', fontSize: 12.5 }}>
+          Mọi thiết lập giọng đọc, tốc độ, âm lượng, tỷ lệ khung hình và kiểu phụ đề của video mẫu sẽ tự áp dụng khi chuyển video hoặc chạy hàng loạt.
+        </p>
+        <Select
+          style={{ width: '100%' }}
+          value={batchSampleChoice}
+          onChange={setBatchSampleChoice}
+          options={batchSession.videos.map((v) => ({
+            value: v.path,
+            label: baseName(v.path),
+          }))}
+        />
+      </Modal>
+
+      <Modal
+        title="Thêm nhiều đường dẫn video (mỗi dòng 1 file)"
+        open={batchAddManualOpen}
+        onCancel={() => setBatchAddManualOpen(false)}
+        onOk={async () => {
+          const lines = batchAddManualInput
+            .split(/\r?\n/)
+            .map((l) => l.trim().replace(/^"|"$/g, ''))
+            .filter(Boolean);
+          setBatchAddManualOpen(false);
+          if (lines.length > 0) await addBatchPaths(lines);
+        }}
+        okText="Thêm vào batch"
+        cancelText="Hủy"
+      >
+        <Input.TextArea
+          rows={5}
+          placeholder={'D:\\videos\\ep01.mp4\nD:\\videos\\ep02.mp4'}
+          value={batchAddManualInput}
+          onChange={(e) => setBatchAddManualInput(e.target.value)}
+        />
+      </Modal>
 
       <SettingsModal
         open={settingsOpen}
