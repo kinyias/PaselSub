@@ -25,6 +25,31 @@ export function fmtVttTime(sec: number): string {
   return fmtSrtTime(sec).replace(',', '.');
 }
 
+export function wrapSubtitleLines(
+  text: string,
+  wordsPerLine?: number,
+  linesPerSegment?: number,
+): string[] {
+  const raw = (text || '').trim();
+  if (!raw) return [];
+  if (raw.includes('||')) {
+    return raw
+      .split('||')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => `- ${p}`);
+  }
+  const words = raw.replace(/\r?\n/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const wpl = Math.max(1, Math.floor(wordsPerLine || 12));
+  const lps = Math.max(1, Math.floor(linesPerSegment || 2));
+  const lines: string[] = [];
+  for (let i = 0; i < words.length && lines.length < lps; i += wpl) {
+    lines.push(words.slice(i, i + wpl).join(' '));
+  }
+  return lines;
+}
+
 export function exportSubtitlesText(
   segments: Segment[],
   format: 'srt' | 'vtt',

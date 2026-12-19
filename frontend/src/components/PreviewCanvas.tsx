@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
+import { wrapSubtitleLines } from '../utils';
 import type { AspectRatioOption, MediaInfo, Segment, TaskProgressState } from '../types';
 
 interface PreviewCanvasProps {
@@ -417,10 +418,17 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     clearTtsPool();
   }, [videoPath]);
 
-  const subText =
-    showSubtitles && activeSegment
-      ? (activeSegment.dubbingText || activeSegment.subtitleText || activeSegment.translation || activeSegment.text || '').trim()
-      : '';
+  const subLines = useMemo(() => {
+    if (!showSubtitles || !activeSegment) return [];
+    const raw = (
+      activeSegment.dubbingText ||
+      activeSegment.subtitleText ||
+      activeSegment.translation ||
+      activeSegment.text ||
+      ''
+    ).trim();
+    return wrapSubtitleLines(raw, activeSegment.wordsPerLine, activeSegment.linesPerSegment);
+  }, [showSubtitles, activeSegment]);
 
   useEffect(() => {
     const ff = activeSegment?.fontFamily;
@@ -826,7 +834,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               )}
 
               {/* Live Draggable Subtitle Overlay */}
-              {subText && (
+              {subLines.length > 0 && (
                 <div
                   onPointerDown={handleSubPointerDown}
                   onPointerMove={handleSubPointerMove}
@@ -904,7 +912,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                       };
                     })()}
                   >
-                    {subText}
+                    {subLines.map((line, i) => (
+                      <div key={i} style={{ whiteSpace: 'pre-wrap' }}>
+                        {line}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
