@@ -278,6 +278,54 @@ export default function App() {
     }
   };
 
+  // Auto-compute timing plan when TTS audio files are present so preview matches export timing.
+  const ttsSignature = useMemo(
+    () =>
+      segments
+        .filter((s) => Boolean(s.audioPath))
+        .map((s) => `${s.id}:${s.audioDuration || 0}`)
+        .join('|'),
+    [segments],
+  );
+  useEffect(() => {
+    if (!ttsSignature || busyOp === 'tts') return;
+    const timer = window.setTimeout(() => {
+      api
+        .computeTimingPlan({
+          segments,
+          totalDuration: mediaInfo?.duration,
+          mediaDuration: mediaInfo?.duration,
+          globalVoiceRate,
+          suggestRate: false,
+          voiceId,
+        })
+        .then((plan) => {
+          setTimingPlan(plan);
+          const map = new Map(plan.units.map((u) => [String(u.unitId), u]));
+          setSegments((prev) =>
+            prev.map((s) => {
+              const u = map.get(String(s.id));
+              return u
+                ? {
+                    ...s,
+                    plannedStart: u.plannedStart,
+                    plannedEnd: u.plannedEnd,
+                    audioTempo: u.audioTempo,
+                    videoSpeed: u.videoSpeed,
+                    status: u.status,
+                  }
+                : s;
+            }),
+          );
+        })
+        .catch(() => {
+          // ignore offline/timing error during background preview sync
+        });
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsSignature, busyOp, globalVoiceRate, mediaInfo?.duration, voiceId]);
+
   // Auto-save project.json whenever segments or dubbing parameters change
   useEffect(() => {
     if (!videoPath || segments.length === 0) return;

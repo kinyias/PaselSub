@@ -57,13 +57,14 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   playToggleSeq,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const ttsBoundSetRef = useRef<WeakSet<HTMLAudioElement>>(new WeakSet());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const videoGainRef = useRef<GainNode | null>(null);
   const videoSourceBoundRef = useRef<HTMLVideoElement | null>(null);
   const ttsGainRef = useRef<GainNode | null>(null);
-  const ttsSourceBoundRef = useRef<boolean>(false);
   const activeTtsKeyRef = useRef<string | null>(null);
+  const lastUiSyncRef = useRef<number>(0);
 
   const segmentsRef = useRef<Segment[]>(segments);
   const videoVolumeRef = useRef<number>(videoVolume);
@@ -86,6 +87,37 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const activeSegment = useMemo(() => {
     return segments.find((s) => currentTime >= s.startTime && currentTime <= s.endTime) || null;
   }, [segments, currentTime]);
+
+  const bindTtsElement = (el: HTMLAudioElement) => {
+    const ctx = audioCtxRef.current;
+    const gain = ttsGainRef.current;
+    if (!ctx || !gain || ttsBoundSetRef.current.has(el)) return;
+    try {
+      const src = ctx.createMediaElementSource(el);
+      src.connect(gain);
+      el.volume = 1;
+      ttsBoundSetRef.current.add(el);
+    } catch {
+      // Fallback to native element volume
+    }
+  };
+
+  const getOrCreateTtsEl = (key: string, audioPath: string): HTMLAudioElement => {
+    const pool = ttsPoolRef.current;
+    let el = pool.get(key);
+    if (!el) {
+      el = new Audio();
+      el.preload = 'auto';
+      el.src = streamFileUrl(audioPath);
+      if ('preservesPitch' in el) {
+        (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+      }
+      el.load();
+      pool.set(key, el);
+    }
+    bindTtsElement(el);
+    return el;
+  };
 
   const ensureAudioGraph = () => {
     try {
@@ -111,17 +143,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         videoSourceBoundRef.current = v;
       }
 
-      const tts = ttsAudioRef.current;
-      if (tts && !ttsSourceBoundRef.current) {
-        const src = ctx.createMediaElementSource(tts);
+      if (!ttsGainRef.current) {
         const gain = ctx.createGain();
         gain.gain.value = muteTtsRef.current ? 0 : Math.max(0, ttsVolumeRef.current);
-        src.connect(gain);
         gain.connect(ctx.destination);
-        tts.volume = 1;
         ttsGainRef.current = gain;
-        ttsSourceBoundRef.current = true;
       }
+
+      // Bind any already-preloaded TTS elements to the shared GainNode
+      ttsPoolRef.current.forEach((el) => bindTtsElement(el));
     } catch {
       // Fallback to native element volume clamping [0..1]
     }
@@ -145,72 +175,136 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     const safeVol = muted ? 0 : Math.max(0, Number.isFinite(vol) ? vol : 0);
     if (ttsGainRef.current) {
       ttsGainRef.current.gain.value = safeVol;
-      if (ttsAudioRef.current) {
-        ttsAudioRef.current.volume = 1;
-        ttsAudioRef.current.muted = safeVol === 0;
-      }
-    } else if (ttsAudioRef.current) {
-      ttsAudioRef.current.volume = Math.min(1, safeVol);
-      ttsAudioRef.current.muted = safeVol === 0;
+      ttsPoolRef.current.forEach((el) => {
+        el.volume = 1;
+        el.muted = safeVol === 0;
+      });
+    } else {
+      ttsPoolRef.current.forEach((el) => {
+        el.volume = Math.min(1, safeVol);
+        el.muted = safeVol === 0;
+      });
     }
   };
 
   const stopTtsPlayback = () => {
-    const tts = ttsAudioRef.current;
-    if (tts && !tts.paused) {
-      tts.pause();
+    const prevKey = activeTtsKeyRef.current;
+    if (prevKey) {
+      const prevEl = ttsPoolRef.current.get(prevKey);
+      if (prevEl && !prevEl.paused) {
+        prevEl.pause();
+      }
     }
+    ttsPoolRef.current.forEach((el) => {
+      if (!el.paused) el.pause();
+    });
+    activeTtsKeyRef.current = null;
+  };
+
+  const clearTtsPool = () => {
+    ttsPoolRef.current.forEach((el) => {
+      el.pause();
+      el.src = '';
+    });
+    ttsPoolRef.current.clear();
     activeTtsKeyRef.current = null;
   };
 
   const syncTtsToVideo = (t: number, playing: boolean) => {
-    const tts = ttsAudioRef.current;
-    if (!tts) return;
+    const v = videoRef.current;
     if (!playing || muteTtsRef.current || ttsVolumeRef.current <= 0) {
       stopTtsPlayback();
+      if (v && Math.abs(v.playbackRate - playbackRateRef.current) > 0.01) {
+        v.playbackRate = playbackRateRef.current;
+      }
       return;
     }
 
-    const active = segmentsRef.current.find((s) => {
-      if (!s.audioPath) return false;
-      const start = s.plannedStart ?? s.startTime;
-      const dur = s.audioDuration && s.audioDuration > 0 ? s.audioDuration : Math.max(0.2, s.endTime - s.startTime);
-      return t >= start && t < start + dur;
-    });
+    // Build sorted list of playable TTS windows using the same timing plan fields as export.
+    const playable = segmentsRef.current
+      .filter((s) => Boolean(s.audioPath))
+      .map((s) => {
+        const start = s.plannedStart ?? s.startTime;
+        const rawDur =
+          s.audioDuration && s.audioDuration > 0
+            ? s.audioDuration
+            : Math.max(0.2, s.endTime - s.startTime);
+        const tempo = s.audioTempo && s.audioTempo > 0 ? s.audioTempo : 1;
+        const effDur = rawDur / tempo;
+        return { seg: s, start, rawDur, tempo, effDur, key: `${s.id}::${s.audioPath}` };
+      })
+      .sort((a, b) => a.start - b.start);
 
-    if (!active || !active.audioPath) {
+    // Preload current + next 4 upcoming clips so transitions have zero network/decode gap.
+    const nextIdx = playable.findIndex((p) => p.start + p.effDur > t);
+    if (nextIdx >= 0) {
+      for (let j = nextIdx; j < Math.min(playable.length, nextIdx + 5); j += 1) {
+        const p = playable[j];
+        if (p.seg.audioPath) {
+          getOrCreateTtsEl(p.key, p.seg.audioPath);
+        }
+      }
+    }
+
+    // Clamp each segment's end to the next segment's start so a previous line
+    // never runs over and swallows the beginning of the next line.
+    let active: (typeof playable)[number] | null = null;
+    for (let i = 0; i < playable.length; i += 1) {
+      const cur = playable[i];
+      const next = playable[i + 1];
+      const end = next ? Math.min(cur.start + cur.effDur, next.start) : cur.start + cur.effDur;
+      if (t >= cur.start && t < end) {
+        active = cur;
+      }
+    }
+
+    if (!active || !active.seg.audioPath) {
       stopTtsPlayback();
+      if (v && Math.abs(v.playbackRate - playbackRateRef.current) > 0.01) {
+        v.playbackRate = playbackRateRef.current;
+      }
       return;
     }
 
-    const start = active.plannedStart ?? active.startTime;
-    const dur = active.audioDuration && active.audioDuration > 0 ? active.audioDuration : Math.max(0.2, active.endTime - active.startTime);
-    const key = `${active.id}::${active.audioPath}`;
-    const targetOffset = Math.max(0, Math.min(Math.max(0, dur - 0.02), t - start));
-    const targetRate = Math.max(0.5, Math.min(2.5, (active.audioTempo || 1) * playbackRateRef.current));
+    // Match exported video slowdown factor for this cluster if provided by timing plan
+    const vSpeed =
+      active.seg.videoSpeed && active.seg.videoSpeed > 0.2 && active.seg.videoSpeed < 2
+        ? active.seg.videoSpeed
+        : 1;
+    const targetVideoRate = Math.max(0.25, Math.min(3, playbackRateRef.current * vSpeed));
+    if (v && Math.abs(v.playbackRate - targetVideoRate) > 0.02) {
+      v.playbackRate = targetVideoRate;
+    }
+
+    const tts = getOrCreateTtsEl(active.key, active.seg.audioPath);
+    const targetOffset = Math.max(
+      0,
+      Math.min(Math.max(0, active.rawDur - 0.02), (t - active.start) * active.tempo),
+    );
+    const targetRate = Math.max(0.5, Math.min(2.5, active.tempo * playbackRateRef.current));
 
     applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
 
-    if (activeTtsKeyRef.current !== key) {
-      activeTtsKeyRef.current = key;
-      const url = streamFileUrl(active.audioPath);
-      if (tts.src !== new URL(url, window.location.href).href) {
-        tts.src = url;
+    if (activeTtsKeyRef.current !== active.key) {
+      // Stop only the previously active clip
+      if (activeTtsKeyRef.current) {
+        const prevEl = ttsPoolRef.current.get(activeTtsKeyRef.current);
+        if (prevEl && !prevEl.paused) prevEl.pause();
       }
+      activeTtsKeyRef.current = active.key;
       tts.playbackRate = targetRate;
-      const seekAndPlay = () => {
+      const playNow = () => {
         try {
           tts.currentTime = targetOffset;
         } catch {
-          // ignore if metadata not ready yet
+          // ignore if metadata not ready
         }
         tts.play().catch(() => {});
       };
       if (tts.readyState >= 1) {
-        seekAndPlay();
+        playNow();
       } else {
-        tts.addEventListener('loadedmetadata', seekAndPlay, { once: true });
-        tts.load();
+        tts.addEventListener('loadedmetadata', playNow, { once: true });
       }
       return;
     }
@@ -218,7 +312,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     if (Math.abs(tts.playbackRate - targetRate) > 0.01) {
       tts.playbackRate = targetRate;
     }
-    if (Math.abs(tts.currentTime - targetOffset) > 0.35) {
+    if (Math.abs(tts.currentTime - targetOffset) > 0.55) {
       try {
         tts.currentTime = targetOffset;
       } catch {
@@ -230,15 +324,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     }
   };
 
-  // Initialize hidden TTS audio element once
+  // Cleanup pooled audio elements and AudioContext on unmount
   useEffect(() => {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    ttsAudioRef.current = audio;
     return () => {
-      audio.pause();
-      audio.src = '';
-      ttsAudioRef.current = null;
+      clearTtsPool();
       audioCtxRef.current?.close().catch(() => {});
       audioCtxRef.current = null;
     };
@@ -292,11 +381,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       return;
     }
     let rafId = 0;
-    const tick = () => {
+    const tick = (now: number) => {
       const v = videoRef.current;
       if (v && !v.paused) {
-        onTimeUpdate(v.currentTime);
         syncTtsToVideo(v.currentTime, true);
+        // Throttle React UI time updates (~13fps) to avoid full-app 60fps re-render jank.
+        if (now - lastUiSyncRef.current >= 75) {
+          lastUiSyncRef.current = now;
+          onTimeUpdate(v.currentTime);
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -305,7 +398,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    stopTtsPlayback();
+    clearTtsPool();
   }, [videoPath]);
 
   const subText =
@@ -574,10 +667,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   else v.pause();
                 }}
                 onTimeUpdate={(e) => {
-                  const t = e.currentTarget.currentTime;
-                  onTimeUpdate(t);
-                  if (!e.currentTarget.paused) {
-                    syncTtsToVideo(t, true);
+                  if (e.currentTarget.paused) {
+                    onTimeUpdate(e.currentTarget.currentTime);
                   }
                 }}
                 onPlay={() => {
