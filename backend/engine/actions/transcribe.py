@@ -10,7 +10,7 @@ from typing import Any, Callable
 from ..asr.audio import denoise_audio
 from ..asr.bcut import BCutASR, bcut_on_cooldown
 from ..asr.capcut import is_on_cooldown
-from ..asr.capcut_chunked import transcribe_capcut_chunked
+from ..asr.capcut_chunked import transcribe_capcut_chunked, transcribe_capcut_intl_chunked
 from ..asr.groq import GroqSTT
 from ..asr.selector import choose_asr_engines
 from ..helpers import emit_event, log_message, unique_temp_token
@@ -132,6 +132,34 @@ def transcribe_video(
             except Exception as exc:
                 send_log(f"[Transcribe] CapCut ASR failed: {exc}")
                 engine_errors.append(f"CapCut: {exc}")
+
+        if not segments and "capcut_intl" in engines and os.path.exists(denoised_path):
+            try:
+                emit_progress("asr", {"engine": "capcut_intl"})
+                send_log("[Transcribe] Trying CapCut International ASR...")
+                tdid = settings.get("capcutTdid") or ""
+                segments = transcribe_capcut_intl_chunked(
+                    denoised_path,
+                    ffmpeg_path=ffmpeg_bin,
+                    tdid=tdid,
+                    source_lang=source_lang,
+                    on_status=lambda msg: send_log(f"  {msg}"),
+                    on_progress=lambda info: emit_progress(
+                        "asr",
+                        {
+                            "engine": "capcut_intl",
+                            "done": info.get("done"),
+                            "total": info.get("total"),
+                        },
+                    ),
+                )
+                if not segments:
+                    engine_errors.append("CapCut Quốc tế: không phát hiện lời nói")
+                else:
+                    send_log(f"[Transcribe] CapCut International ASR success: {len(segments)} segments")
+            except Exception as exc:
+                send_log(f"[Transcribe] CapCut International ASR failed: {exc}")
+                engine_errors.append(f"CapCut Quốc tế: {exc}")
 
         if not segments and "groq" in engines and os.path.exists(denoised_path):
             if not settings.get("groqApiKey"):

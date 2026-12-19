@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-_VALID_ENGINES = ("bcut", "capcut", "groq")
+_VALID_ENGINES = ("bcut", "capcut", "capcut_intl", "groq")
 
 
 def _supports_bcut_capcut(source_lang: str | None) -> bool:
@@ -28,18 +28,17 @@ def choose_asr_engines(
     elif engine_pref != "auto":
         engines = []
     elif _supports_bcut_capcut(source_lang):
-        engines = ["bcut", "capcut", "groq"]
+        engines = ["bcut", "capcut", "capcut_intl", "groq"]
         lang = str(source_lang or "auto").lower()
         if lang in ("auto", ""):
             auto_hint = (
-                "Ngôn ngữ gốc để Tự động: thử BCut/CapCut trước (chỉ nhận tiếng Trung + tiếng Anh). "
-                "Nếu video là tiếng Nhật/Hàn/Việt/Thái, hãy chọn đúng Ngôn ngữ gốc để dùng Groq Whisper."
+                "Ngôn ngữ gốc để Tự động: thử BCut/CapCut CN trước, sau đó CapCut Quốc tế / Groq Whisper."
             )
     else:
-        engines = ["groq"]
+        engines = ["capcut_intl", "groq"] if not groq_api_key else ["groq", "capcut_intl"]
         skip_note = (
-            f'Bỏ qua BCut/CapCut: ngôn ngữ gốc là "{source_lang}" '
-            "(hai engine này chỉ nhận tiếng Trung + tiếng Anh)"
+            f'Bỏ qua BCut/CapCut CN: ngôn ngữ gốc là "{source_lang}" '
+            "(ưu tiên CapCut Quốc tế / Groq Whisper)"
         )
 
     groq_only = len(engines) == 1 and engines[0] == "groq"

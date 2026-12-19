@@ -90,6 +90,7 @@ export const TARGET_LANGS = [
 export const ENGINE_LABEL: Record<string, string> = {
   vieneu: 'VieNeu',
   capcut: 'CapCut',
+  capcut_intl: 'CapCut QT',
   edge: 'Edge TTS',
   elevenlabs: 'ElevenLabs',
   fpt: 'FPT.AI',
@@ -99,4 +100,5 @@ export const ENGINE_LABEL: Record<string, string> = {
   siliconflow: 'SiliconFlow',
   omnivoice: 'Clone',
   bv: 'CapCut',
+  cci: 'CapCut QT',
 };

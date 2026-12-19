@@ -202,6 +202,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   onChange={(e) => onUpdateSetting({ transcribeEngine: e.target.value })}
                 >
                   <option value="auto">Tự động (chọn theo ngôn ngữ gốc)</option>
+                  <option value="capcut_intl">CapCut Quốc tế (đa ngôn ngữ)</option>
                   <option value="capcut">CapCut ASR (Trung / Anh)</option>
                   <option value="bcut">BCut Bilibili (Trung / Anh)</option>
                   <option value="groq">Groq Whisper (đa ngôn ngữ)</option>

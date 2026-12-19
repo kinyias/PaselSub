@@ -207,13 +207,15 @@ export default function App() {
           const engineName =
             engineRaw === 'bcut'
               ? 'BCut'
-              : engineRaw === 'capcut'
-                ? 'CapCut'
-                : engineRaw === 'groq'
-                  ? 'Groq'
-                  : engineRaw
-                    ? engineRaw.toUpperCase()
-                    : '';
+              : engineRaw === 'capcut_intl'
+                ? 'CapCut QT'
+                : engineRaw === 'capcut'
+                  ? 'CapCut'
+                  : engineRaw === 'groq'
+                    ? 'Groq'
+                    : engineRaw
+                      ? engineRaw.toUpperCase()
+                      : '';
           const done = typeof evt.done === 'number' ? evt.done : undefined;
           const total = typeof evt.total === 'number' ? evt.total : undefined;
           setTaskProgress((prev) => {

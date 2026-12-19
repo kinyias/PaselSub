@@ -166,3 +166,92 @@ def transcribe_capcut_chunked(
     if on_status:
         on_status(f"[CapCut ASR] Done — {len(merged)} segments from {len(windows)} chunks")
     return merged
+
+
+def transcribe_capcut_intl_chunked(
+    audio_path: str,
+    ffmpeg_path: str = "ffmpeg",
+    tdid: str | None = None,
+    source_lang: str | None = "auto",
+    on_status: Callable[[str], None] | None = None,
+    on_progress: Callable[[dict[str, int]], None] | None = None,
+) -> list[dict[str, Any]]:
+    from .capcut_intl import CapCutIntlASR
+
+    duration = probe_duration(ffmpeg_path, audio_path)
+    windows = plan_chunk_windows(
+        duration,
+        {"CHUNK_SECONDS": CAPCUT_CHUNK_SECONDS, "CHUNK_OVERLAP_SECONDS": CAPCUT_CHUNK_OVERLAP},
+    )
+    if len(windows) <= 1:
+        if on_progress:
+            on_progress({"done": 0, "total": 1})
+        segs = CapCutIntlASR(tdid=tdid or None).transcribe(
+            audio_path, source_lang=source_lang, on_status=on_status
+        )
+        if on_progress:
+            on_progress({"done": 1, "total": 1})
+        return offset_segments(segs, 0, duration)
+
+    if on_status:
+        on_status(f"[CapCut Intl ASR] Long audio ({(duration or 0) / 60:.1f} min) → {len(windows)} chunks")
+
+    tmp_dir = tempfile.gettempdir()
+    chunk_results: list[list[dict[str, Any]]] = []
+    missing: list[dict[str, Any]] = []
+    if on_progress:
+        on_progress({"done": 0, "total": len(windows)})
+
+    for win in windows:
+        chunk_path = os.path.join(tmp_dir, f"capcut_intl_chunk_{int(time.time() * 1000)}_{win['index']}.mp3")
+        ok = False
+        last_err: Exception | None = None
+        for attempt in range(1, _MAX_RETRIES + 1):
+            try:
+                _slice_audio(ffmpeg_path, audio_path, win["start"], win["length"], chunk_path)
+                if on_status:
+                    retry_tag = f" — thử lại {attempt}" if attempt > 1 else ""
+                    on_status(
+                        f"[CapCut Intl ASR] Chunk {win['index'] + 1}/{len(windows)} (@{win['start'] / 60:.1f} min){retry_tag}..."
+                    )
+                segs = CapCutIntlASR(tdid=tdid or None).transcribe(
+                    chunk_path, source_lang=source_lang, on_status=on_status
+                )
+                chunk_results.append(offset_segments(segs, win["start"], duration))
+                ok = True
+                if on_progress:
+                    on_progress({"done": win["index"] + 1, "total": len(windows)})
+                break
+            except Exception as err:
+                last_err = err
+                if on_status:
+                    on_status(f"[CapCut Intl ASR] Chunk {win['index'] + 1} thử {attempt} lỗi: {err}")
+            finally:
+                try:
+                    os.unlink(chunk_path)
+                except OSError:
+                    pass
+        if not ok:
+            end_t = win["start"] + (win["length"] if win["length"] is not None else max(0.0, (duration or 0) - win["start"]))
+            missing.append(
+                {
+                    "index": win["index"],
+                    "start": win["start"],
+                    "end": end_t,
+                    "error": str(last_err) if last_err else "",
+                }
+            )
+
+    if missing:
+        ranges = ", ".join(f"{m['start'] / 60:.1f}–{m['end'] / 60:.1f} phút" for m in missing)
+        err = RuntimeError(
+            f"CapCut Quốc tế ASR không hoàn chỉnh: {len(missing)}/{len(windows)} đoạn lỗi (thiếu {ranges})."
+        )
+        err.code = "ASR_INCOMPLETE"  # type: ignore[attr-defined]
+        err.missing_ranges = missing  # type: ignore[attr-defined]
+        raise err
+
+    merged = merge_capcut_segments(chunk_results)
+    if on_status:
+        on_status(f"[CapCut Intl ASR] Done — {len(merged)} segments from {len(windows)} chunks")
+    return merged

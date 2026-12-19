@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from .audio_trim import apply_atempo, trim_edge_silence
 from .capcut import CapcutTTS
+from .capcut_intl import CapCutIntlTTS
 from .edge import EdgeTTS
 from .elevenlabs import ElevenLabsTTS
 from .fpt import FptTTS
@@ -178,6 +179,8 @@ class TtsRouter:
         eng = engine_name or s.get("ttsEngine") or "capcut"
         if eng == "capcut":
             return CapcutTTS()
+        if eng == "capcut_intl":
+            return CapCutIntlTTS(s.get("capcutTdid") or "")
         if eng == "edge":
             return EdgeTTS()
         if eng == "fpt":
@@ -219,7 +222,7 @@ class TtsRouter:
                 engine.synthesize(text, voice_id, speed, out_path)
                 assert_valid_audio_file(out_path)
                 trim_edge_silence(out_path, ffmpeg_bin)
-                if engine_name == "capcut" and abs(speed - 1) > 0.01:
+                if engine_name in ("capcut", "capcut_intl") and abs(speed - 1) > 0.01:
                     apply_atempo(out_path, speed, ffmpeg_bin)
                 assert_valid_audio_file(out_path)
                 return out_path
