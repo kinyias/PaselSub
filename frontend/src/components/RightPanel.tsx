@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import { streamFileUrl } from '../api';
+import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
 import type { Segment } from '../types';
 import { fmtTime } from '../utils';
+import { FontPickerModal } from './FontPickerModal';
 
 interface RightPanelProps {
   segments: Segment[];
@@ -25,19 +27,6 @@ interface RightPanelProps {
 
 type FilterKey = 'all' | 'untranslated' | 'attention' | 'missing-audio';
 
-const FONT_OPTIONS = [
-  'Manrope',
-  'Arial',
-  'Be Vietnam Pro',
-  'Inter',
-  'Roboto',
-  'Montserrat',
-  'Noto Serif',
-  'Segoe UI',
-  'Tahoma',
-  'Verdana',
-];
-
 export const RightPanel: React.FC<RightPanelProps> = ({
   segments,
   selectedId,
@@ -56,6 +45,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onImportSubtitlesFile,
   onOpenShortcuts,
 }) => {
+  const subtitleFonts = useSubtitleFonts();
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
   const [tab, setTab] = useState<'subs' | 'props'>('subs');
   const [propSubTab, setPropSubTab] = useState<'style' | 'transform'>('style');
   const [applyAllStyle, setApplyAllStyle] = useState(true);
@@ -762,18 +754,63 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                     </div>
 
                     <div className="prop-field">
-                      <label className="prop-label">Phông chữ</label>
-                      <select
-                        className="studio-select"
-                        value={selectedSeg.fontFamily || 'Manrope'}
-                        onChange={(e) => updateStyle({ fontFamily: e.target.value })}
+                      <label className="prop-label">Phông chữ ({subtitleFonts.length})</label>
+                      <button
+                        id="prop-font-family-btn"
+                        type="button"
+                        onClick={() => setFontPickerOpen(true)}
+                        className="studio-input flex items-center justify-between cursor-pointer"
+                        style={{ height: 34, padding: '0 10px', textAlign: 'left' }}
                       >
-                        {FONT_OPTIONS.map((f) => (
-                          <option key={f} value={f}>
-                            {f}
-                          </option>
-                        ))}
-                      </select>
+                        <span
+                          style={{
+                            fontFamily: `"${selectedSeg.fontFamily || 'Manrope'}", sans-serif`,
+                            fontSize: 13.5,
+                            color: 'var(--ink)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {selectedSeg.fontFamily || 'Manrope'}
+                        </span>
+                        <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                          unfold_more
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="prop-grid--2">
+                      <div className="prop-field">
+                        <label className="prop-label">Từ / dòng</label>
+                        <input
+                          id="prop-words-per-line"
+                          type="number"
+                          min={1}
+                          max={30}
+                          className="studio-input"
+                          style={{ fontFamily: 'var(--mono)' }}
+                          value={selectedSeg.wordsPerLine ?? 12}
+                          onChange={(e) =>
+                            updateStyle({ wordsPerLine: Math.max(1, Math.min(30, Number(e.target.value) || 12)) })
+                          }
+                        />
+                      </div>
+                      <div className="prop-field">
+                        <label className="prop-label">Dòng / câu</label>
+                        <input
+                          id="prop-lines-per-segment"
+                          type="number"
+                          min={1}
+                          max={6}
+                          className="studio-input"
+                          style={{ fontFamily: 'var(--mono)' }}
+                          value={selectedSeg.linesPerSegment ?? 2}
+                          onChange={(e) =>
+                            updateStyle({ linesPerSegment: Math.max(1, Math.min(6, Number(e.target.value) || 2)) })
+                          }
+                        />
+                      </div>
                     </div>
 
                     <div className="prop-field">
@@ -802,37 +839,267 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="prop-field">
-                      <label className="prop-label">Kiểu hiển thị</label>
-                      <select
-                        className="studio-select"
-                        value={selectedSeg.captionStyle || 'box'}
-                        onChange={(e) => updateStyle({ captionStyle: e.target.value as 'box' | 'outline' })}
+                    {/* Hòa trộn */}
+                    <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                      <button
+                        type="button"
+                        onClick={() => setFxOpen((p) => ({ ...p, blend: !p.blend }))}
+                        className="flex items-center justify-between w-full bg-transparent border-0 p-0 cursor-pointer"
                       >
-                        <option value="box">Hộp nền mờ (Box)</option>
-                        <option value="outline">Viền chữ (Outline)</option>
-                      </select>
-                    </div>
-
-                    {(selectedSeg.captionStyle || 'box') === 'box' && (
-                      <div className="prop-field">
-                        <label className="prop-label">Độ mờ nền</label>
-                        <div className="prop-fx-row">
+                        <span className="prop-label">Hòa trộn</span>
+                        <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                          {fxOpen.blend ? 'expand_less' : 'expand_more'}
+                        </span>
+                      </button>
+                      {fxOpen.blend && (
+                        <div className="prop-fx-row mt-2">
+                          <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ mờ</span>
                           <input
                             type="range"
                             min={0}
-                            max={1}
-                            step={0.05}
+                            max={100}
+                            value={selectedSeg.textOpacity ?? 100}
                             style={{ flex: 1 }}
-                            value={selectedSeg.bgOpacity ?? 0.68}
-                            onChange={(e) => updateStyle({ bgOpacity: parseFloat(e.target.value) })}
+                            onChange={(e) => updateStyle({ textOpacity: Number(e.target.value) })}
                           />
-                          <span className="prop-fx-val">
-                            {Math.round((selectedSeg.bgOpacity ?? 0.68) * 100)}%
+                          <span className="prop-fx-val">{selectedSeg.textOpacity ?? 100}%</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Viền (Stroke) */}
+                    <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedSeg.strokeEnabled ?? (selectedSeg.captionStyle === 'outline')}
+                            onChange={(e) =>
+                              updateStyle({
+                                strokeEnabled: e.target.checked,
+                                captionStyle: e.target.checked ? 'outline' : 'box',
+                              })
+                            }
+                            style={{ accentColor: 'var(--accent)' }}
+                          />
+                          <span className="prop-label">Viền</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFxOpen((p) => ({ ...p, stroke: !p.stroke }))}
+                          className="bg-transparent border-0 p-0 cursor-pointer flex"
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                            {fxOpen.stroke ? 'expand_less' : 'expand_more'}
                           </span>
+                        </button>
+                      </div>
+                      {fxOpen.stroke && (
+                        <div className="flex flex-col gap-2 mt-2">
+                          <div className="prop-color-row">
+                            <input
+                              type="color"
+                              value={selectedSeg.strokeColor || '#000000'}
+                              onChange={(e) => updateStyle({ strokeColor: e.target.value })}
+                              style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                            />
+                            <input
+                              type="text"
+                              className="studio-input"
+                              style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                              value={selectedSeg.strokeColor || '#000000'}
+                              onChange={(e) => updateStyle({ strokeColor: e.target.value })}
+                            />
+                          </div>
+                          <div className="prop-fx-row">
+                            <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ dày</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={40}
+                              value={selectedSeg.strokeWidth ?? 15}
+                              style={{ flex: 1 }}
+                              onChange={(e) => updateStyle({ strokeWidth: Number(e.target.value) })}
+                            />
+                            <span className="prop-fx-val">{selectedSeg.strokeWidth ?? 15}</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Nền (Background) */}
+                    <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedSeg.bgEnabled ?? ((selectedSeg.captionStyle || 'box') === 'box')}
+                            onChange={(e) =>
+                              updateStyle({
+                                bgEnabled: e.target.checked,
+                                captionStyle: e.target.checked ? 'box' : 'outline',
+                              })
+                            }
+                            style={{ accentColor: 'var(--accent)' }}
+                          />
+                          <span className="prop-label">Nền</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFxOpen((p) => ({ ...p, bg: !p.bg }))}
+                          className="bg-transparent border-0 p-0 cursor-pointer flex"
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                            {fxOpen.bg ? 'expand_less' : 'expand_more'}
+                          </span>
+                        </button>
+                      </div>
+                      {fxOpen.bg && (
+                        <div className="flex flex-col gap-2 mt-2">
+                          <div className="prop-color-row">
+                            <input
+                              type="color"
+                              value={selectedSeg.backgroundColor || '#000000'}
+                              onChange={(e) => updateStyle({ backgroundColor: e.target.value })}
+                              style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                            />
+                            <input
+                              type="text"
+                              className="studio-input"
+                              style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                              value={selectedSeg.backgroundColor || '#000000'}
+                              onChange={(e) => updateStyle({ backgroundColor: e.target.value })}
+                            />
+                          </div>
+                          <div className="prop-fx-row">
+                            <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ mờ</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={Math.round(((selectedSeg.bgOpacity ?? 0.68) <= 1 ? (selectedSeg.bgOpacity ?? 0.68) * 100 : (selectedSeg.bgOpacity ?? 68)))}
+                              style={{ flex: 1 }}
+                              onChange={(e) => updateStyle({ bgOpacity: Number(e.target.value) / 100 })}
+                            />
+                            <span className="prop-fx-val">
+                              {Math.round(((selectedSeg.bgOpacity ?? 0.68) <= 1 ? (selectedSeg.bgOpacity ?? 0.68) * 100 : (selectedSeg.bgOpacity ?? 68)))}%
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Đổ bóng (Shadow) */}
+                    <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedSeg.shadowEnabled)}
+                            onChange={(e) => updateStyle({ shadowEnabled: e.target.checked })}
+                            style={{ accentColor: 'var(--accent)' }}
+                          />
+                          <span className="prop-label">Đổ bóng</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFxOpen((p) => ({ ...p, shadow: !p.shadow }))}
+                          className="bg-transparent border-0 p-0 cursor-pointer flex"
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                            {fxOpen.shadow ? 'expand_less' : 'expand_more'}
+                          </span>
+                        </button>
+                      </div>
+                      {fxOpen.shadow && (
+                        <div className="flex flex-col gap-2 mt-2">
+                          <div className="prop-color-row">
+                            <input
+                              type="color"
+                              value={selectedSeg.shadowColor || '#000000'}
+                              onChange={(e) => updateStyle({ shadowColor: e.target.value })}
+                              style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                            />
+                            <input
+                              type="text"
+                              className="studio-input"
+                              style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                              value={selectedSeg.shadowColor || '#000000'}
+                              onChange={(e) => updateStyle({ shadowColor: e.target.value })}
+                            />
+                          </div>
+                          <div className="prop-fx-row">
+                            <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Nhòe</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={selectedSeg.shadowBlur ?? 20}
+                              style={{ flex: 1 }}
+                              onChange={(e) => updateStyle({ shadowBlur: Number(e.target.value) })}
+                            />
+                            <span className="prop-fx-val">{selectedSeg.shadowBlur ?? 20}%</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="prop-field">
+                      <div className="flex items-center justify-between">
+                        <label className="prop-label">Vị trí (kéo trên video)</label>
+                        <button
+                          type="button"
+                          onClick={() => updateStyle({ subX: 0.5, subY: 0.86 })}
+                          style={{
+                            fontSize: 10,
+                            color: 'var(--accent)',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          Căn giữa
+                        </button>
+                      </div>
+                      <div className="prop-grid--2">
+                        <div className="prop-field">
+                          <label className="prop-label" style={{ fontSize: 9 }}>X (%)</label>
+                          <input
+                            type="number"
+                            min={6}
+                            max={94}
+                            step={1}
+                            className="studio-input"
+                            style={{ fontFamily: 'var(--mono)' }}
+                            value={Math.round((selectedSeg.subX ?? 0.5) * 100)}
+                            onChange={(e) =>
+                              updateStyle({
+                                subX: Math.max(0.06, Math.min(0.94, (Number(e.target.value) || 50) / 100)),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="prop-field">
+                          <label className="prop-label" style={{ fontSize: 9 }}>Y (%)</label>
+                          <input
+                            type="number"
+                            min={6}
+                            max={94}
+                            step={1}
+                            className="studio-input"
+                            style={{ fontFamily: 'var(--mono)' }}
+                            value={Math.round((selectedSeg.subY ?? 0.86) * 100)}
+                            onChange={(e) =>
+                              updateStyle({
+                                subY: Math.max(0.06, Math.min(0.94, (Number(e.target.value) || 86) / 100)),
+                              })
+                            }
+                          />
                         </div>
                       </div>
-                    )}
+                    </div>
                   </>
                 ) : (
                   <>
@@ -912,6 +1179,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           </div>
         </div>
       )}
+      <FontPickerModal
+        open={fontPickerOpen}
+        selectedFont={selectedSeg?.fontFamily || 'Manrope'}
+        sampleText={selectedSeg?.dubbingText || selectedSeg?.subtitleText || selectedSeg?.translation || selectedSeg?.text}
+        onSelect={(family) => updateStyle({ fontFamily: family })}
+        onClose={() => setFontPickerOpen(false)}
+      />
     </aside>
   );
 };

@@ -117,6 +117,7 @@ def generate_ass(
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         "Style: Default,Arial,35,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,0,0,80,1",
+        "Style: DefaultBox,Arial,35,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,3,8,0,5,0,0,0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -140,7 +141,14 @@ def generate_ass(
 
         start = format_ass_time(seg["startTime"])
         end = format_ass_time(seg["endTime"])
-        fs = _js_round(seg.get("realFontSize") or seg.get("fontSize") or 35)
+        raw_fs = seg.get("realFontSize")
+        if _is_finite(raw_fs):
+            fs = _js_round(float(raw_fs))
+        else:
+            base_fs = float(seg.get("fontSize") or 35)
+            # Scale relative to a 720p reference height so exported subtitles match preview proportions
+            scale_h = max(0.5, float(video_h) / 720.0) if video_h > 0 else 1.0
+            fs = _js_round(base_fs * scale_h)
         ff = re.sub(r"[(),]", "", escape_ass_text(seg.get("fontFamily") or "Arial"))
         metrics = ass_font_metrics(seg.get("fontFamily"), catalog)
         ass_fs = max(1, _js_round(fs * metrics["fsScale"]))
@@ -150,7 +158,7 @@ def generate_ass(
         bg_en = bool(seg["bgEnabled"]) if seg.get("bgEnabled") is not None else (cstyle == "box")
         stroke_en = bool(seg["strokeEnabled"]) if seg.get("strokeEnabled") is not None else (cstyle == "outline")
         raw_bgo = seg.get("bgOpacity")
-        bgo = 0.6 if raw_bgo is None else (float(raw_bgo) if float(raw_bgo) <= 1 else float(raw_bgo) / 100.0)
+        bgo = 0.68 if raw_bgo is None else (float(raw_bgo) if float(raw_bgo) <= 1 else float(raw_bgo) / 100.0)
         sw_pct = float(seg["strokeWidth"]) if _is_finite(seg.get("strokeWidth")) else 15.0
         raw_to = seg.get("textOpacity")
         text_op = 1.0 if raw_to is None else (float(raw_to) if float(raw_to) <= 1 else float(raw_to) / 100.0)
@@ -163,6 +171,13 @@ def generate_ass(
         bw = _js_round(seg.get("realBoxWidth") or 0)
         bh = _js_round(seg.get("realBoxHeight") or 0)
         has_box = bx is not None and by is not None and bw > 0 and bh > 0
+
+        # Normalized center coordinates from drag-and-drop in PreviewCanvas (0..1)
+        raw_sub_x = seg.get("subX")
+        raw_sub_y = seg.get("subY")
+        has_norm_pos = _is_finite(raw_sub_x) or _is_finite(raw_sub_y)
+        norm_x = max(0.02, min(0.98, float(raw_sub_x))) if _is_finite(raw_sub_x) else 0.5
+        norm_y = max(0.02, min(0.98, float(raw_sub_y))) if _is_finite(raw_sub_y) else 0.86
 
         if bg_en and has_box:
             bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
@@ -179,27 +194,45 @@ def generate_ass(
         else:
             bord = "\\bord0"
 
+        if seg.get("shadowEnabled"):
+            shc = hex_to_ass_color(seg.get("shadowColor") or "#000000", text_op)
+            sh_blur = float(seg.get("shadowBlur") or 20)
+            shad_tag = f"\\4c{shc['color']}\\4a{shc['alpha']}\\shad{max(1, _js_round(fs * 0.06))}\\blur{max(0.5, round(sh_blur / 20.0, 2))}"
+        else:
+            shad_tag = "\\shad0"
+
         if has_box:
             cx = _js_round(bx + bw / 2.0)
             for li, line in enumerate(lines):
                 cy = _js_round(by + py + li * lh + top_shift)
                 events.append(
                     f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
-                    f"{{\\an8\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}\\shad0}}"
+                    f"{{\\an8\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
                     f"{escape_ass_text(line)}"
                 )
         else:
+            joined = "\\N".join(escape_ass_text(ln) for ln in lines)
+            pos_tag = (
+                f"\\an5\\pos({_js_round(norm_x * video_w)},{_js_round(norm_y * video_h)})"
+                if has_norm_pos
+                else "\\an2"
+            )
+            margin_v = 0 if has_norm_pos else max(24, _js_round(video_h * 0.08))
             if bg_en and not stroke_en:
                 bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
-                box_bord = f"\\bord{max(4, _js_round(fs * 0.5))}\\3c{bgc['color']}\\3a{bgc['alpha']}\\xbord0\\ybord0"
+                pad_bord = max(4, _js_round(fs * 0.28))
+                events.append(
+                    f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
+                    f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
+                    f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
+                    f"{joined}"
+                )
             else:
-                box_bord = ""
-            joined = "\\N".join(escape_ass_text(ln) for ln in lines)
-            events.append(
-                f"Dialogue: 1,{start},{end},Default,,0,0,80,,"
-                f"{{\\an2\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord if stroke_en else box_bord}\\shad0}}"
-                f"{joined}"
-            )
+                events.append(
+                    f"Dialogue: 1,{start},{end},Default,,0,0,{margin_v},,"
+                    f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                    f"{joined}"
+                )
 
     return "\ufeff" + "\n".join(header + events) + "\n"
 

@@ -128,7 +128,16 @@ async def api_export_video(req_payload: Union[ExportRequest, Dict[str, Any]]):
             os.makedirs(out_dir, exist_ok=True)
 
     settings = load_transcript_settings()
-    fonts_dir = req.get("fontsDir") or (str(FRONTEND_DIR / "fonts") if (FRONTEND_DIR / "fonts").exists() else None)
+    fonts_dir = req.get("fontsDir")
+    if not fonts_dir:
+        for cand in (
+            FRONTEND_DIR / "public" / "fonts",
+            FRONTEND_DIR / "dist" / "fonts",
+            FRONTEND_DIR / "fonts",
+        ):
+            if cand.is_dir():
+                fonts_dir = str(cand)
+                break
 
     bg_audio = req.get("backgroundAudioPath")
     if bg_audio and not os.path.exists(bg_audio):

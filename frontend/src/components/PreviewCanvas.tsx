@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
+import { ensureSubtitleFontLoaded } from '../subtitleFonts';
 import type { AspectRatioOption, MediaInfo, Segment } from '../types';
 
 interface PreviewCanvasProps {
@@ -20,6 +21,7 @@ interface PreviewCanvasProps {
   onDurationDetected: (dur: number) => void;
   onImportVideo: () => void;
   onAddSegmentAtCurrent: () => void;
+  onUpdateSubtitlePosition?: (subX: number, subY: number) => void;
   seekRequest: { time: number; seq: number } | null;
   playToggleSeq: number;
 }
@@ -53,10 +55,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onDurationDetected,
   onImportVideo,
   onAddSegmentAtCurrent,
+  onUpdateSubtitlePosition,
   seekRequest,
   playToggleSeq,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const previewFrameRef = useRef<HTMLDivElement | null>(null);
+  const subDragRef = useRef<{
+    pointerId: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+  const [draggingSub, setDraggingSub] = useState(false);
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [snapGuides, setSnapGuides] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
   const ttsPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const ttsBoundSetRef = useRef<WeakSet<HTMLAudioElement>>(new WeakSet());
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -406,6 +418,78 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       ? (activeSegment.dubbingText || activeSegment.subtitleText || activeSegment.translation || activeSegment.text || '').trim()
       : '';
 
+  useEffect(() => {
+    const ff = activeSegment?.fontFamily;
+    if (ff) {
+      ensureSubtitleFontLoaded(ff);
+    }
+  }, [activeSegment?.fontFamily]);
+
+  const curSubX = dragPos?.x ?? activeSegment?.subX ?? 0.5;
+  const curSubY = dragPos?.y ?? activeSegment?.subY ?? 0.86;
+
+  const SNAP_THRESHOLD = 0.025;
+  const computeSnappedPos = (clientX: number, clientY: number, offsetX = 0, offsetY = 0) => {
+    const frame = previewFrameRef.current;
+    if (!frame) return null;
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    let nx = (clientX - offsetX - rect.left) / rect.width;
+    let ny = (clientY - offsetY - rect.top) / rect.height;
+    nx = Math.max(0.06, Math.min(0.94, nx));
+    ny = Math.max(0.06, Math.min(0.94, ny));
+    const snapV = Math.abs(nx - 0.5) < SNAP_THRESHOLD;
+    const snapH = Math.abs(ny - 0.5) < SNAP_THRESHOLD;
+    if (snapV) nx = 0.5;
+    if (snapH) ny = 0.5;
+    return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)), snapV, snapH };
+  };
+
+  const handleSubPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool !== 'select' || !activeSegment) return;
+    e.stopPropagation();
+    const boxRect = e.currentTarget.getBoundingClientRect();
+    const offsetX = e.clientX - (boxRect.left + boxRect.width / 2);
+    const offsetY = e.clientY - (boxRect.top + boxRect.height / 2);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    subDragRef.current = { pointerId: e.pointerId, offsetX, offsetY };
+    setDraggingSub(true);
+    const snapped = computeSnappedPos(e.clientX, e.clientY, offsetX, offsetY);
+    if (snapped) {
+      setDragPos({ x: snapped.x, y: snapped.y });
+      setSnapGuides({ v: snapped.snapV, h: snapped.snapH });
+    }
+  };
+
+  const handleSubPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!subDragRef.current || subDragRef.current.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const { offsetX, offsetY } = subDragRef.current;
+    const snapped = computeSnappedPos(e.clientX, e.clientY, offsetX, offsetY);
+    if (!snapped) return;
+    setDragPos({ x: snapped.x, y: snapped.y });
+    setSnapGuides({ v: snapped.snapV, h: snapped.snapH });
+  };
+
+  const handleSubPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!subDragRef.current || subDragRef.current.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const { offsetX, offsetY } = subDragRef.current;
+    const snapped = computeSnappedPos(e.clientX, e.clientY, offsetX, offsetY);
+    subDragRef.current = null;
+    setDraggingSub(false);
+    setSnapGuides({ v: false, h: false });
+    if (snapped && onUpdateSubtitlePosition) {
+      onUpdateSubtitlePosition(snapped.x, snapped.y);
+    }
+    setDragPos(null);
+  };
+
   const onStageMouseDown = (e: React.MouseEvent) => {
     if (tool !== 'hand') return;
     dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
@@ -638,6 +722,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             }}
           >
             <div
+              ref={previewFrameRef}
               id="preview-frame"
               style={{
                 position: 'relative',
@@ -706,41 +791,114 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 }}
               />
 
-              {/* Live Subtitle Overlay */}
-              {subText && (
+              {/* Center Snap Guide Lines (1:1 gold dashed #c6952b from reference) */}
+              {snapGuides.v && (
                 <div
                   style={{
                     position: 'absolute',
-                    left: '5%',
-                    right: '5%',
-                    bottom: '8%',
+                    top: 0,
+                    bottom: 0,
+                    left: '50%',
+                    width: 0,
+                    borderLeft: '1px dashed #c6952b',
+                    pointerEvents: 'none',
+                    zIndex: 15,
+                  }}
+                />
+              )}
+              {snapGuides.h && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: '50%',
+                    height: 0,
+                    borderTop: '1px dashed #c6952b',
+                    pointerEvents: 'none',
+                    zIndex: 15,
+                  }}
+                />
+              )}
+
+              {/* Live Draggable Subtitle Overlay */}
+              {subText && (
+                <div
+                  onPointerDown={handleSubPointerDown}
+                  onPointerMove={handleSubPointerMove}
+                  onPointerUp={handleSubPointerUp}
+                  onPointerCancel={handleSubPointerUp}
+                  onClick={(e) => e.stopPropagation()}
+                  title="Kéo để di chuyển vị trí phụ đề (tự canh giữa khi gần tâm)"
+                  style={{
+                    position: 'absolute',
+                    left: `${curSubX * 100}%`,
+                    top: `${curSubY * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                    width: 'max-content',
+                    maxWidth: '90%',
                     display: 'flex',
                     justifyContent: 'center',
-                    pointerEvents: 'none',
-                    zIndex: 10,
+                    cursor: tool === 'select' ? (draggingSub ? 'grabbing' : 'move') : 'default',
+                    userSelect: 'none',
+                    touchAction: 'none',
+                    zIndex: 12,
+                    border: draggingSub ? '1px dashed var(--accent)' : '1px dashed transparent',
+                    borderRadius: 6,
+                    padding: 1,
+                    boxSizing: 'border-box',
                   }}
                 >
                   <div
-                    style={{
-                      fontFamily: activeSegment?.fontFamily || 'Manrope, Arial, sans-serif',
-                      fontSize: Math.max(12, Math.round((activeSegment?.fontSize || 30) * 0.62)),
-                      color: activeSegment?.fontColor || '#FFFFFF',
-                      background:
-                        activeSegment?.captionStyle === 'outline'
-                          ? 'transparent'
-                          : `rgba(0, 0, 0, ${activeSegment?.bgOpacity ?? 0.68})`,
-                      textShadow:
-                        activeSegment?.captionStyle === 'outline'
-                          ? '-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000, 0 2px 6px rgba(0,0,0,0.85)'
-                          : '0 1px 3px rgba(0,0,0,0.65)',
-                      padding: activeSegment?.captionStyle === 'outline' ? '2px 6px' : '5px 12px',
-                      borderRadius: 6,
-                      textAlign: 'center',
-                      lineHeight: 1.35,
-                      fontWeight: 600,
-                      maxWidth: '100%',
-                      wordBreak: 'break-word',
-                    }}
+                    style={(() => {
+                      const bgEn =
+                        activeSegment?.bgEnabled ?? (activeSegment?.captionStyle || 'box') === 'box';
+                      const strokeEn =
+                        activeSegment?.strokeEnabled ?? activeSegment?.captionStyle === 'outline';
+                      const bgHex = activeSegment?.backgroundColor || '#000000';
+                      const r = parseInt(bgHex.slice(1, 3) || '00', 16) || 0;
+                      const g = parseInt(bgHex.slice(3, 5) || '00', 16) || 0;
+                      const b = parseInt(bgHex.slice(5, 7) || '00', 16) || 0;
+                      const rawBgo = activeSegment?.bgOpacity ?? 0.68;
+                      const bgAlpha = rawBgo <= 1 ? rawBgo : rawBgo / 100;
+                      const textOp = (activeSegment?.textOpacity ?? 100) / 100;
+                      const strokeColor = activeSegment?.strokeColor || '#000000';
+                      const strokePx = Math.max(
+                        0.5,
+                        ((activeSegment?.strokeWidth ?? 15) / 15) * 1.4,
+                      );
+                      const shadows: string[] = [];
+                      if (strokeEn && strokePx > 0) {
+                        shadows.push(
+                          `-${strokePx}px -${strokePx}px 0 ${strokeColor}`,
+                          `${strokePx}px -${strokePx}px 0 ${strokeColor}`,
+                          `-${strokePx}px ${strokePx}px 0 ${strokeColor}`,
+                          `${strokePx}px ${strokePx}px 0 ${strokeColor}`,
+                        );
+                      }
+                      if (activeSegment?.shadowEnabled) {
+                        const sColor = activeSegment?.shadowColor || '#000000';
+                        const blurPx = Math.max(2, Math.round((activeSegment?.shadowBlur ?? 20) * 0.25));
+                        shadows.push(`0 2px ${blurPx}px ${sColor}`);
+                      } else if (!strokeEn) {
+                        shadows.push('0 1px 3px rgba(0,0,0,0.65)');
+                      }
+                      return {
+                        fontFamily: `"${activeSegment?.fontFamily || 'Manrope'}", Arial, sans-serif`,
+                        fontSize: Math.max(12, Math.round((activeSegment?.fontSize || 30) * 0.62)),
+                        color: activeSegment?.fontColor || '#FFFFFF',
+                        opacity: textOp,
+                        background: bgEn ? `rgba(${r}, ${g}, ${b}, ${bgAlpha})` : 'transparent',
+                        textShadow: shadows.join(', '),
+                        padding: bgEn ? '5px 12px' : '2px 6px',
+                        borderRadius: 6,
+                        textAlign: 'center' as const,
+                        lineHeight: 1.35,
+                        fontWeight: 600,
+                        maxWidth: '100%',
+                        wordBreak: 'break-word' as const,
+                      };
+                    })()}
                   >
                     {subText}
                   </div>

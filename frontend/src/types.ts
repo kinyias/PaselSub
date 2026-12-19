@@ -19,8 +19,21 @@ export interface Segment {
   fontFamily?: string;
   fontSize?: number;
   fontColor?: string;
+  textOpacity?: number;
+  wordsPerLine?: number;
+  linesPerSegment?: number;
   captionStyle?: 'box' | 'outline';
+  backgroundColor?: string;
   bgOpacity?: number;
+  bgEnabled?: boolean;
+  strokeEnabled?: boolean;
+  strokeColor?: string;
+  strokeWidth?: number;
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
+  subX?: number;
+  subY?: number;
 }
 
 export interface MediaInfo {

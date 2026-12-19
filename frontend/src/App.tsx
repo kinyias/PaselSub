@@ -1165,6 +1165,9 @@ export default function App() {
               }}
               onImportVideo={handleImportVideo}
               onAddSegmentAtCurrent={() => addSegmentAt(currentTime)}
+              onUpdateSubtitlePosition={(subX, subY) => {
+                setSegments((prev) => prev.map((s) => ({ ...s, subX, subY })));
+              }}
               seekRequest={seekRequest}
               playToggleSeq={playToggleSeq}
             />
