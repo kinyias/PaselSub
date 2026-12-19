@@ -95,7 +95,7 @@ def _dispatch_sync(
     log_fn: Optional[Callable[[str], None]] = None,
     event_fn: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> Any:
-    def _log(msg: str) -> None:
+    def _emit_log(msg: str) -> None:
         text = str(msg).rstrip("\r\n")
         _log.info("[Action %s] %s", action, text)
         if log_fn:
@@ -106,21 +106,21 @@ def _dispatch_sync(
             event_fn(payload)
 
     if action == "transcribe-video":
-        return transcribe_video(data, settings, log_fn=_log, event_fn=_event)
+        return transcribe_video(data, settings, log_fn=_emit_log, event_fn=_event)
     if action == "translate-segments":
-        return translate_segments(data, settings, log_fn=_log, event_fn=_event)
+        return translate_segments(data, settings, log_fn=_emit_log, event_fn=_event)
     if action == "fetch-translate-models":
         return fetch_translate_models(data, settings)
     if action == "generate-tts":
         return action_generate_tts(data, settings)
     if action == "export-video":
-        return export_video(data, settings, log_fn=_log, event_fn=_event)
+        return export_video(data, settings, log_fn=_emit_log, event_fn=_event)
     if action == "compute-timing-plan":
         return compute_timing_plan(data)
     if action == "verify-dubbing-fit":
         return verify_dubbing_fit_action(data)
     if action == "condense-lines":
-        return condense_lines(data, settings, log_fn=_log, event_fn=_event)
+        return condense_lines(data, settings, log_fn=_emit_log, event_fn=_event)
     raise ValueError(f"Unknown action: {action}")
 
 

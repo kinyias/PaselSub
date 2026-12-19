@@ -29,6 +29,9 @@ def transcribe_video(
     video_segments = data.get("videoSegments")
     op_id = data.get("opId")
 
+    if not video_path or not os.path.isfile(str(video_path)):
+        raise RuntimeError(f"Không tìm thấy file video: {video_path}")
+
     denoised_path = os.path.join(tempfile.gettempdir(), f"denoised_{unique_temp_token()}.mp3")
     send_log = log_fn or log_message
     send_event = event_fn or emit_event
@@ -76,12 +79,15 @@ def transcribe_video(
             ) from exc
 
     segments: list[dict[str, Any]] | None = None
+    engine_errors: list[str] = []
     try:
         if "bcut" in engines and os.path.exists(denoised_path):
             try:
                 on_cd, rem = bcut_on_cooldown()
                 if on_cd:
+                    msg = f"BCut đang cooldown ({rem}s)"
                     send_log(f"[Transcribe] BCut ASR is on cooldown (remaining: {rem}s), skipping...")
+                    engine_errors.append(msg)
                 else:
                     emit_progress("asr", {"engine": "bcut"})
                     send_log("[Transcribe] Trying BCut ASR...")
@@ -89,14 +95,19 @@ def transcribe_video(
                         denoised_path,
                         on_status=lambda msg: send_log(f"  {msg}"),
                     )
+                    if not segments:
+                        engine_errors.append("BCut: không phát hiện lời nói")
                     send_log(f"[Transcribe] BCut ASR success: {len(segments)} segments")
             except Exception as exc:
                 send_log(f"[Transcribe] BCut ASR failed: {exc}")
+                engine_errors.append(f"BCut: {exc}")
 
         if not segments and "capcut" in engines and os.path.exists(denoised_path):
             try:
                 if is_on_cooldown():
+                    msg = "CapCut đang cooldown"
                     send_log("[Transcribe] CapCut ASR is on cooldown, skipping...")
+                    engine_errors.append(msg)
                 else:
                     emit_progress("asr", {"engine": "capcut"})
                     send_log("[Transcribe] Trying CapCut ASR...")
@@ -115,19 +126,28 @@ def transcribe_video(
                             },
                         ),
                     )
+                    if not segments:
+                        engine_errors.append("CapCut: không phát hiện lời nói")
                     send_log(f"[Transcribe] CapCut ASR success: {len(segments)} segments")
             except Exception as exc:
                 send_log(f"[Transcribe] CapCut ASR failed: {exc}")
+                engine_errors.append(f"CapCut: {exc}")
 
-        if not segments and "groq" in engines and settings.get("groqApiKey") and os.path.exists(denoised_path):
-            try:
-                emit_progress("asr", {"engine": "groq"})
-                send_log("[Transcribe] Trying Groq Whisper STT...")
-                lang = source_lang if (source_lang and source_lang != "auto") else None
-                segments = GroqSTT(settings.get("groqApiKey")).transcribe(denoised_path, lang)
-                send_log(f"[Transcribe] Groq STT success: {len(segments)} segments")
-            except Exception as exc:
-                send_log(f"[Transcribe] Groq STT failed: {exc}")
+        if not segments and "groq" in engines and os.path.exists(denoised_path):
+            if not settings.get("groqApiKey"):
+                engine_errors.append("Groq: chưa cấu hình Groq API Key")
+            else:
+                try:
+                    emit_progress("asr", {"engine": "groq"})
+                    send_log("[Transcribe] Trying Groq Whisper STT...")
+                    lang = source_lang if (source_lang and source_lang != "auto") else None
+                    segments = GroqSTT(settings.get("groqApiKey")).transcribe(denoised_path, lang)
+                    if not segments:
+                        engine_errors.append("Groq: không phát hiện lời nói")
+                    send_log(f"[Transcribe] Groq STT success: {len(segments)} segments")
+                except Exception as exc:
+                    send_log(f"[Transcribe] Groq STT failed: {exc}")
+                    engine_errors.append(f"Groq: {exc}")
     finally:
         try:
             if os.path.exists(denoised_path):
@@ -148,4 +168,5 @@ def transcribe_video(
             for idx, seg in enumerate(segments)
         ]
 
-    raise RuntimeError("No ASR transcription engine succeeded.")
+    detail = " | ".join(engine_errors) if engine_errors else f"engines={engines}"
+    raise RuntimeError(f"Không có engine ASR nào thành công. Chi tiết: {detail}")

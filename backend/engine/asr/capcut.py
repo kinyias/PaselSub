@@ -213,9 +213,10 @@ class CapCutASR:
         resp = requests.post(f"{_API_BASE}{path}", json=body, headers=self._headers(path), timeout=30)
         data = resp.json()
         code = data.get("code") or 0
-        if code != 0:
-            msg = data.get("message") or data.get("msg") or json.dumps(data)
-            raise RuntimeError(f"CapCut submit error {code}: {msg}")
+        ret = str(data.get("ret") or "0")
+        if code != 0 or ret not in ("0", ""):
+            msg = data.get("errmsg") or data.get("message") or data.get("msg") or json.dumps(data)
+            raise RuntimeError(f"CapCut submit error (code={code}, ret={ret}): {msg}")
         return data["data"]["id"]
 
     def _query(self, task_id: str) -> dict[str, Any]:
@@ -228,9 +229,10 @@ class CapCutASR:
         )
         data = resp.json()
         code = data.get("code") or 0
-        if code != 0:
-            msg = data.get("message") or data.get("msg") or json.dumps(data)
-            raise RuntimeError(f"CapCut query error {code}: {msg}")
+        ret = str(data.get("ret") or "0")
+        if code != 0 or ret not in ("0", ""):
+            msg = data.get("errmsg") or data.get("message") or data.get("msg") or json.dumps(data)
+            raise RuntimeError(f"CapCut query error (code={code}, ret={ret}): {msg}")
         return data
 
     def _parse_utterances(self, payload: dict[str, Any]) -> list[dict[str, Any]]:

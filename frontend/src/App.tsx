@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Input, Modal, message } from 'antd';
+import { Button, Input, Modal, message, notification } from 'antd';
 import { api } from './api';
 import { ExportModal } from './components/ExportModal';
 import { GenerateView } from './components/GenerateView';
@@ -619,12 +619,45 @@ export default function App() {
       const res = await api.exportVideo({ ...payload, opId });
       if (res.success && res.outputFilePath) {
         setLastExportedPath(res.outputFilePath);
-        message.success('Xuất video thành công!');
+        setExportOpen(false);
+        const outPath = res.outputFilePath;
+        notification.success({
+          message: 'Xuất video thành công',
+          description: outPath,
+          placement: 'topRight',
+          duration: 6,
+          btn: (
+            <Button
+              type="primary"
+              size="small"
+              onClick={() => api.revealInExplorer(dirName(outPath) || outPath).catch(() => {})}
+            >
+              Mở thư mục
+            </Button>
+          ),
+        });
       } else if (res.cancelled) {
-        message.info('Đã hủy xuất video.');
+        setExportOpen(false);
+        notification.info({
+          message: 'Đã hủy xuất video',
+          placement: 'topRight',
+          duration: 3,
+        });
+      } else {
+        notification.error({
+          message: 'Xuất video thất bại',
+          description: 'Không nhận được file đầu ra từ backend.',
+          placement: 'topRight',
+          duration: 6,
+        });
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Xuất video thất bại');
+      notification.error({
+        message: 'Xuất video thất bại',
+        description: err instanceof Error ? err.message : 'Có lỗi xảy ra khi xuất video.',
+        placement: 'topRight',
+        duration: 6,
+      });
     } finally {
       setBusyOp(null);
       setExportProgress(null);

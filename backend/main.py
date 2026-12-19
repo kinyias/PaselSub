@@ -45,7 +45,25 @@ logger = logging.getLogger("main")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ws_manager.set_loop(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    ws_manager.set_loop(loop)
+
+    # Silence harmless Windows Proactor WinError 10054 noise when the browser
+    # aborts video streaming range requests during seek/reload.
+    if sys.platform == "win32":
+        prev_handler = loop.get_exception_handler()
+
+        def _quiet_conn_reset(ev_loop, context):
+            exc = context.get("exception")
+            if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+                return
+            if prev_handler is not None:
+                prev_handler(ev_loop, context)
+            else:
+                ev_loop.default_exception_handler(context)
+
+        loop.set_exception_handler(_quiet_conn_reset)
+
     logger.info("PaselSub FastAPI event loop registered with ws_manager.")
     yield
 
