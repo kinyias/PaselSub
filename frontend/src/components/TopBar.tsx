@@ -64,7 +64,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="topbar pywebview-drag-region" id="app-topbar">
       <div className="topbar-logo pywebview-no-drag">
-        <img src="./logo.svg" alt="PaselSub" className="logo-img" id="logo-icon-element" />
+        <img src="./logo.png" alt="PaselSub" className="logo-img" id="logo-icon-element" />
       </div>
       <span className="topbar-wordmark pywebview-no-drag">
         PASEL<span>SUB</span>

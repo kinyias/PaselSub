@@ -51,7 +51,11 @@ def main() -> None:
             min_size=(1100, 700),
             background_color="#000000",
         )
-        webview.start()
+        icon_path = os.path.join(ROOT_DIR, "frontend", "public", "favicon.ico")
+        if not os.path.isfile(icon_path):
+            icon_path = None
+
+        webview.start(icon=icon_path)
     except ImportError:
         print(f"pywebview chưa cài đặt — mở trình duyệt tại: {url}")
         webbrowser.open(url)

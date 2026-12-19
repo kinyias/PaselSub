@@ -27,5 +27,11 @@ Thumbs.db
 .vscode/
 .idea/
 
-#projects
-projects
+# Build / PyInstaller
+build/
+dist/
+*.spec
+*.exe
+
+# Projects
+projects/
