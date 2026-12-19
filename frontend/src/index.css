@@ -1793,6 +1793,15 @@
   cursor: col-resize;
   pointer-events: auto;
 }
+#playhead-stick::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+  cursor: col-resize;
+}
 #playhead-handle {
   position: absolute;
   top: 0;
@@ -1802,6 +1811,12 @@
   height: 9px;
   border-radius: 2px;
   background: var(--oc-primary);
+  cursor: col-resize;
+}
+#playhead-handle::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
   cursor: col-resize;
 }
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Segment } from '../types';
 import { fmtTime } from '../utils';
 
@@ -59,7 +59,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [height, setHeight] = useState(263);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
   const scrubbingRef = useRef(false);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const thumbDragCleanupRef = useRef<(() => void) | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const trackAreaRef = useRef<HTMLDivElement | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportW, setViewportW] = useState(900);
 
@@ -67,6 +70,35 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     const segMax = segments.reduce((m, s) => Math.max(m, s.endTime || 0, s.plannedEnd || 0), 0);
     return Math.max(12, duration || 0, segMax + 2);
   }, [segments, duration]);
+
+  const pxPerSecRef = useRef(pxPerSec);
+  const safeDurRef = useRef(safeDur);
+  const onSeekRef = useRef(onSeek);
+  pxPerSecRef.current = pxPerSec;
+  safeDurRef.current = safeDur;
+  onSeekRef.current = onSeek;
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncViewport = () => {
+      setViewportW(el.clientWidth || 900);
+      setScrollLeft(el.scrollLeft || 0);
+    };
+    syncViewport();
+    const ro = new ResizeObserver(syncViewport);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      scrubCleanupRef.current?.();
+      thumbDragCleanupRef.current?.();
+    };
+  }, []);
 
   const trackWidth = Math.max(820, Math.round(safeDur * pxPerSec));
 
@@ -77,10 +109,134 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return out;
   }, [safeDur, pxPerSec]);
 
+  const seekAtClientX = (clientX: number) => {
+    const track = trackAreaRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const nextTime = Math.max(0, Math.min(safeDurRef.current, x / Math.max(1, pxPerSecRef.current)));
+    onSeekRef.current(nextTime);
+  };
+
   const seekFromEvent = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    onSeek(Math.max(0, Math.min(safeDur, x / pxPerSec)));
+    seekAtClientX(e.clientX);
+  };
+
+  const startScrub = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    scrubCleanupRef.current?.();
+    scrubbingRef.current = true;
+    seekAtClientX(e.clientX);
+
+    let lastClientX = e.clientX;
+    let rafId = 0;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const autoScrollIfNeeded = (clientX: number) => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const edge = 28;
+      if (clientX < rect.left + edge) {
+        const strength = Math.min(1, (rect.left + edge - clientX) / 80);
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft - Math.max(4, strength * 24));
+      } else if (clientX > rect.right - edge) {
+        const strength = Math.min(1, (clientX - (rect.right - edge)) / 80);
+        scroller.scrollLeft = Math.min(
+          Math.max(0, scroller.scrollWidth - scroller.clientWidth),
+          scroller.scrollLeft + Math.max(4, strength * 24),
+        );
+      }
+    };
+
+    const flush = () => {
+      rafId = 0;
+      autoScrollIfNeeded(lastClientX);
+      seekAtClientX(lastClientX);
+    };
+
+    const onMove = (mv: MouseEvent) => {
+      lastClientX = mv.clientX;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const cleanup = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      scrubbingRef.current = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      scrubCleanupRef.current = null;
+    };
+
+    const onUp = (up: MouseEvent | FocusEvent) => {
+      if (up instanceof MouseEvent) {
+        lastClientX = up.clientX;
+      }
+      cleanup();
+      seekAtClientX(lastClientX);
+    };
+
+    scrubCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const startThumbDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const scroller = scrollContainerRef.current;
+    const bar = e.currentTarget.parentElement;
+    if (!scroller || !bar) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    thumbDragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startScrollLeft = scroller.scrollLeft;
+    const maxScrollPx = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const barWidth = Math.max(1, bar.clientWidth);
+    const currentThumbW = e.currentTarget.getBoundingClientRect().width;
+    const maxThumbTravel = Math.max(1, barWidth - currentThumbW);
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'grabbing';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (mv: MouseEvent) => {
+      const dx = mv.clientX - startX;
+      const ratio = dx / maxThumbTravel;
+      scroller.scrollLeft = Math.max(0, Math.min(maxScrollPx, startScrollLeft + ratio * maxScrollPx));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      thumbDragCleanupRef.current = null;
+    };
+
+    thumbDragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   const toggleBookmarkAtPlayhead = () => {
@@ -399,23 +555,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               setViewportW(e.currentTarget.clientWidth);
             }}
           >
-            <div style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+            <div
+              ref={trackAreaRef}
+              style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}
+            >
               {/* Ruler Row */}
               <div
                 id="timeline-ruler"
-                onMouseDown={(e) => {
-                  scrubbingRef.current = true;
-                  seekFromEvent(e);
-                }}
-                onMouseMove={(e) => {
-                  if (scrubbingRef.current) seekFromEvent(e);
-                }}
-                onMouseUp={() => {
-                  scrubbingRef.current = false;
-                }}
-                onMouseLeave={() => {
-                  scrubbingRef.current = false;
-                }}
+                onMouseDown={startScrub}
               >
                 {ticks.map((t) => (
                   <div
@@ -540,9 +687,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               {/* Playhead Stick + Handle */}
               <div
                 id="playhead-stick"
-                style={{ left: currentTime * pxPerSec, pointerEvents: 'none' }}
+                style={{ left: currentTime * pxPerSec }}
+                onMouseDown={startScrub}
               >
-                <div id="playhead-handle" />
+                <div id="playhead-handle" onMouseDown={startScrub} />
               </div>
             </div>
           </div>
@@ -550,12 +698,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           {/* Custom Horizontal Scrollbar */}
           <div
             id="timeline-horizontal-scrollbar"
-            onClick={(e) => {
-              const el = scrollContainerRef.current;
-              if (!el) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
-              el.scrollLeft = ratio * Math.max(0, el.scrollWidth - el.clientWidth);
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                const el = scrollContainerRef.current;
+                if (!el) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+                el.scrollLeft = ratio * Math.max(0, el.scrollWidth - el.clientWidth);
+              }
             }}
           >
             <div
@@ -564,6 +714,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 width: trackWidth > viewportW ? thumbW : '100%',
                 transform: `translateX(${thumbLeft}px)`,
               }}
+              onMouseDown={startThumbDrag}
             />
           </div>
         </div>
