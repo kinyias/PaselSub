@@ -1,0 +1,289 @@
+"""PaselSub FastAPI Backend Server (100% pure-Python — no Node bridge, no hongguo, no account)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from contextlib import asynccontextmanager
+
+if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))          # PaselSub/backend
+PASELSUB_DIR = os.path.dirname(BASE_DIR)                       # PaselSub
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from fastapi import File, FastAPI, Form, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+import uvicorn
+
+from core.ws_manager import ws_manager
+from router.compute_time_plan import router as timing_router
+from router.export import router as export_router
+from router.pipeline import router as pipeline_router
+from router.project import router as project_router
+from router.settings import router as settings_router
+from router.transcribe_video import router as transcript_router
+from router.transcript import router as dialog_ws_router
+from router.translate_segments import router as translate_router
+from router.tts_engines import router as tts_router
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("main")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ws_manager.set_loop(asyncio.get_running_loop())
+    logger.info("PaselSub FastAPI event loop registered with ws_manager.")
+    yield
+
+
+app = FastAPI(
+    title="PaselSub Dubbing API",
+    description="Pure-Python API Server cho nhận dạng giọng nói (ASR), dịch thuật AI, TTS và xuất video FFmpeg.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(transcript_router)
+app.include_router(dialog_ws_router)
+app.include_router(settings_router)
+app.include_router(translate_router)
+app.include_router(tts_router)
+app.include_router(timing_router)
+app.include_router(export_router)
+app.include_router(pipeline_router)
+app.include_router(project_router)
+
+
+@app.get("/health")
+async def health_check_endpoint():
+    return {"status": "ok", "message": "PaselSub backend server is healthy."}
+
+
+@app.get("/api/version")
+async def get_version():
+    return {"version": "1.0.0"}
+
+
+@app.get("/api/branding")
+async def get_branding():
+    return {
+        "meta_title": "PaselSub",
+        "meta_description": "Ứng dụng nhận dạng phụ đề, dịch thuật và lồng tiếng video tự động.",
+        "name_prefix": "Pasel",
+        "name_suffix": "Sub",
+        "slogan": "AI Subtitle & Dubbing Studio",
+        "logo_icon": "fa-solid fa-microphone",
+    }
+
+
+@app.get("/api/accel/status")
+async def get_accel_status():
+    gpu_present = False
+    try:
+        import torch
+
+        gpu_present = torch.cuda.is_available()
+    except Exception:
+        pass
+    return {
+        "gpuPresent": gpu_present,
+        "enabled": gpu_present,
+        "installed": gpu_present,
+        "installing": False,
+        "status": "ready" if gpu_present else "cpu",
+    }
+
+
+USER_VOICES_FILE = os.path.join(BASE_DIR, "user_voices.json")
+USER_FAVORITES_FILE = os.path.join(BASE_DIR, "user_favorites.json")
+
+
+def _load_list_file(path: str) -> list:
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except Exception:
+            pass
+    return []
+
+
+def _save_list_file(path: str, data: list) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        logger.error("Failed to save %s: %s", path, exc)
+
+
+@app.get("/api/user/voices")
+async def get_user_voices():
+    return _load_list_file(USER_VOICES_FILE)
+
+
+@app.post("/api/user/voices")
+async def create_user_voice(
+    name: str = Form(...),
+    ref_text: str = Form(""),
+    ref_audio: UploadFile = File(None),
+    engine: str = Form("omnivoice"),
+):
+    voices = _load_list_file(USER_VOICES_FILE)
+    voice_id = f"{engine}:{int(time.time())}_{name.replace(' ', '_')}"
+    audio_rel_path = ""
+    if ref_audio:
+        audio_dir = os.path.join(BASE_DIR, "audio", "custom_voices")
+        os.makedirs(audio_dir, exist_ok=True)
+        save_path = os.path.join(audio_dir, f"{int(time.time())}_{ref_audio.filename}")
+        with open(save_path, "wb") as f:
+            f.write(await ref_audio.read())
+        audio_rel_path = save_path
+
+    new_voice = {
+        "id": voice_id,
+        "voiceId": voice_id,
+        "name": name,
+        "label": name,
+        "ref_text": ref_text,
+        "audio_path": audio_rel_path,
+        "engine": engine,
+        "owner": "local",
+        "userCreated": True,
+    }
+    voices.append(new_voice)
+    _save_list_file(USER_VOICES_FILE, voices)
+    return {"success": True, "message": f"Đã thêm “{name}” vào kho.", "voice": new_voice}
+
+
+@app.delete("/api/user/voices/{voice_id:path}")
+async def delete_user_voice(voice_id: str):
+    voices = [v for v in _load_list_file(USER_VOICES_FILE) if v.get("id") != voice_id and v.get("voiceId") != voice_id]
+    _save_list_file(USER_VOICES_FILE, voices)
+    return {"success": True, "message": "Đã xóa giọng thành công!"}
+
+
+@app.get("/api/user/voice-favorites")
+async def get_user_voice_favorites():
+    return {"favorites": _load_list_file(USER_FAVORITES_FILE)}
+
+
+@app.post("/api/user/voice-favorites")
+async def set_user_voice_favorites(body: dict):
+    v_id = body.get("voiceId")
+    is_fav = body.get("favorite", True)
+    favs = set(_load_list_file(USER_FAVORITES_FILE))
+    if v_id:
+        favs.add(v_id) if is_fav else favs.discard(v_id)
+    fav_list = list(favs)
+    _save_list_file(USER_FAVORITES_FILE, fav_list)
+    return {"favorites": fav_list}
+
+
+@app.get("/api/tts-engines/status")
+async def get_tts_engines_status():
+    return {
+        "engines": [
+            {"key": "capcut", "name": "CapCut", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "edge", "name": "Edge TTS", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "fpt", "name": "FPT.AI", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "vbee", "name": "Vbee", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "zalo", "name": "Zalo AI", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "elevenlabs", "name": "ElevenLabs", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "minimax", "name": "MiniMax", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "siliconflow", "name": "SiliconFlow", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+            {"key": "vieneu", "name": "VieNeu", "installed": True, "ready": True, "modelsReady": True, "status": "ready"},
+        ]
+    }
+
+
+@app.get("/api/history")
+async def get_tts_history():
+    return []
+
+
+@app.get("/api/queue")
+async def get_tts_queue():
+    return []
+
+
+FRONTEND_DIST = os.path.join(PASELSUB_DIR, "frontend", "dist")
+if os.path.isdir(FRONTEND_DIST):
+    FRONTEND_DIR = FRONTEND_DIST
+else:
+    FRONTEND_DIR = os.path.join(PASELSUB_DIR, "frontend")
+    if not os.path.isdir(FRONTEND_DIR):
+        FRONTEND_DIR = os.path.join(BASE_DIR, "fe")
+
+ASSETS_DIR = os.path.join(FRONTEND_DIR, "assets")
+if os.path.isdir(ASSETS_DIR):
+    app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
+
+
+@app.get("/logo.svg")
+async def get_logo():
+    logo_path = os.path.join(FRONTEND_DIR, "logo.svg")
+    if os.path.isfile(logo_path):
+        return FileResponse(logo_path, media_type="image/svg+xml")
+    return JSONResponse(status_code=404, content={"detail": "Logo not found"})
+
+
+@app.get("/favicon.ico")
+async def get_favicon():
+    fav_path = os.path.join(FRONTEND_DIR, "favicon.ico")
+    if os.path.isfile(fav_path):
+        return FileResponse(fav_path)
+    logo_path = os.path.join(FRONTEND_DIR, "logo.svg")
+    if os.path.isfile(logo_path):
+        return FileResponse(logo_path, media_type="image/svg+xml")
+    return JSONResponse(status_code=404, content={"detail": "Favicon not found"})
+
+
+@app.get("/{full_path:path}")
+async def serve_frontend(full_path: str, _request: Request):
+    target_file = os.path.join(FRONTEND_DIR, full_path)
+    if full_path and os.path.isfile(target_file):
+        return FileResponse(target_file)
+    index_file = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.isfile(index_file):
+        return FileResponse(index_file)
+    return JSONResponse(status_code=404, content={"detail": f"File '{full_path}' not found."})
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="PaselSub API Server")
+    parser.add_argument("--host", default="127.0.0.1", help="Host address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="Port (default: 8000)")
+    args = parser.parse_args()
+
+    print("\n" + "=" * 60)
+    print("  PaselSub Backend API (Pure Python)")
+    print(f"  Server:   http://{args.host}:{args.port}")
+    print(f"  API Docs: http://{args.host}:{args.port}/docs")
+    print("=" * 60 + "\n")
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")

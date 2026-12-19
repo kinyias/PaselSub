@@ -1,0 +1,324 @@
+import React, { useEffect, useState } from 'react';
+import { message } from 'antd';
+import { api } from '../api';
+import type { AppSettings } from '../types';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  onSaved: (next: AppSettings) => void;
+  onClose: () => void;
+}
+
+type SettingsTab = 'performance' | 'apikeys' | 'general';
+
+const API_KEY_FIELDS: Array<{ key: keyof AppSettings; label: string; placeholder?: string }> = [
+  { key: 'customApiEndpoint', label: 'Custom API Endpoint', placeholder: 'https://your-provider.com/v1' },
+  { key: 'customApiKey', label: 'Custom API Key', placeholder: 'sk-...' },
+  { key: 'deepseekApiKey', label: 'DeepSeek API Key' },
+  { key: 'geminiApiKey', label: 'Gemini API Key' },
+  { key: 'openaiApiKey', label: 'OpenAI API Key' },
+  { key: 'grokApiKey', label: 'Grok API Key' },
+  { key: 'groqApiKey', label: 'Groq API Key (ASR Whisper / Translate)' },
+  { key: 'fptApiKey', label: 'FPT.AI TTS API Key' },
+  { key: 'vbeeApiKey', label: 'Vbee TTS API Key' },
+  { key: 'zaloApiKey', label: 'Zalo AI TTS API Key' },
+  { key: 'elevenLabsApiKey', label: 'ElevenLabs API Key' },
+  { key: 'minimaxApiKey', label: 'MiniMax API Key' },
+  { key: 'siliconflowApiKey', label: 'SiliconFlow API Key' },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  settings,
+  onSaved,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>('performance');
+  const [draft, setDraft] = useState<AppSettings>({});
+  const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft({
+      ffmpegPath: settings.ffmpegPath || 'ffmpeg',
+      capcutTdid: settings.capcutTdid || '',
+      customApiEndpoint: settings.customApiEndpoint || '',
+      customApiKey: settings.customApiKey || '',
+      deepseekApiKey: settings.deepseekApiKey || '',
+      geminiApiKey: settings.geminiApiKey || '',
+      openaiApiKey: settings.openaiApiKey || '',
+      grokApiKey: settings.grokApiKey || '',
+      groqApiKey: settings.groqApiKey || '',
+      fptApiKey: settings.fptApiKey || '',
+      vbeeApiKey: settings.vbeeApiKey || '',
+      zaloApiKey: settings.zaloApiKey || '',
+      elevenLabsApiKey: settings.elevenLabsApiKey || '',
+      minimaxApiKey: settings.minimaxApiKey || '',
+      siliconflowApiKey: settings.siliconflowApiKey || '',
+      translateParallelJobs: settings.translateParallelJobs ?? 10,
+      localTts: {
+        vieneu: {
+          maxBatchSize: settings.localTts?.vieneu?.maxBatchSize ?? 32,
+          temperature: settings.localTts?.vieneu?.temperature ?? 0.5,
+          gpuSlot: settings.localTts?.vieneu?.gpuSlot || 'on',
+        },
+      },
+    });
+  }, [open, settings]);
+
+  if (!open) return null;
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const updated = await api.patchSettings(draft);
+      onSaved(updated);
+      message.success('Đã lưu cài đặt.');
+      onClose();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Lưu cài đặt thất bại');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      id="app-settings-modal"
+      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[95] flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="app-settings-card">
+        <header className="app-settings-header">
+          <div className="settings-tabs" id="app-settings-tabs">
+            <button
+              type="button"
+              className={`settings-tab-btn${tab === 'performance' ? ' active' : ''}`}
+              onClick={() => setTab('performance')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="7" y="7" width="10" height="10" rx="1" />
+                <path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3" />
+              </svg>
+              Hiệu năng máy
+            </button>
+            <button
+              type="button"
+              className={`settings-tab-btn${tab === 'apikeys' ? ' active' : ''}`}
+              onClick={() => setTab('apikeys')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="15" r="4" />
+                <path d="M11 12l8-8 2 2M16 7l2 2" />
+              </svg>
+              Khóa API
+            </button>
+            <button
+              type="button"
+              className={`settings-tab-btn${tab === 'general' ? ' active' : ''}`}
+              onClick={() => setTab('general')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+              </svg>
+              Hệ thống
+            </button>
+          </div>
+
+          <button
+            id="app-settings-close"
+            type="button"
+            onClick={onClose}
+            title="Đóng"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--muted)',
+              cursor: 'pointer',
+              padding: 4,
+              marginBottom: 8,
+              display: 'inline-flex',
+            }}
+          >
+            <span className="material-symbols-rounded">close</span>
+          </button>
+        </header>
+
+        <div className="app-settings-body">
+          {tab === 'performance' && (
+            <section className="app-settings-pane">
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
+                Cấu hình hiệu năng tạo giọng VieNeu (local GPU) và số luồng dịch AI song song.
+              </p>
+
+              <div className="settings-field">
+                <label>Số câu dịch song song</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={32}
+                  className="studio-input"
+                  value={Number(draft.translateParallelJobs ?? 10)}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, translateParallelJobs: Math.max(1, Number(e.target.value) || 1) }))
+                  }
+                />
+                <span className="settings-hint">Cao hơn = dịch nhanh hơn nhưng tốn quota API nhanh hơn.</span>
+              </div>
+
+              <div className="settings-field">
+                <label>VieNeu Max Batch Size</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={128}
+                  className="studio-input"
+                  value={draft.localTts?.vieneu?.maxBatchSize ?? 32}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      localTts: {
+                        vieneu: {
+                          ...p.localTts?.vieneu,
+                          maxBatchSize: Math.max(1, Number(e.target.value) || 1),
+                        },
+                      },
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="settings-field">
+                <label>VieNeu GPU Slot</label>
+                <select
+                  className="studio-select"
+                  value={draft.localTts?.vieneu?.gpuSlot || 'on'}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      localTts: {
+                        vieneu: { ...p.localTts?.vieneu, gpuSlot: e.target.value },
+                      },
+                    }))
+                  }
+                >
+                  <option value="on">Bật (GPU Slot)</option>
+                  <option value="off">Tắt (CPU / Single)</option>
+                </select>
+              </div>
+
+              <div className="settings-field">
+                <label>VieNeu Temperature</label>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={1.5}
+                  step={0.05}
+                  className="studio-input"
+                  value={draft.localTts?.vieneu?.temperature ?? 0.5}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      localTts: {
+                        vieneu: { ...p.localTts?.vieneu, temperature: parseFloat(e.target.value) || 0.5 },
+                      },
+                    }))
+                  }
+                />
+              </div>
+            </section>
+          )}
+
+          {tab === 'apikeys' && (
+            <section className="app-settings-pane">
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
+                Khóa được lưu cục bộ trên máy bạn và chỉ gửi tới nhà cung cấp tương ứng khi dùng.
+              </p>
+              {API_KEY_FIELDS.map(({ key, label, placeholder }) => {
+                const isEndpoint = key === 'customApiEndpoint';
+                const shown = isEndpoint || Boolean(visibleKeys[String(key)]);
+                return (
+                  <div key={String(key)} className="settings-field">
+                    <label>{label}</label>
+                    <div className="settings-secret">
+                      <input
+                        type={shown ? 'text' : 'password'}
+                        className="studio-input"
+                        placeholder={placeholder || '...'}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={String(draft[key] || '')}
+                        onChange={(e) => setDraft((p) => ({ ...p, [key]: e.target.value }))}
+                      />
+                      {!isEndpoint && (
+                        <button
+                          type="button"
+                          className="settings-eye"
+                          onClick={() =>
+                            setVisibleKeys((prev) => ({ ...prev, [String(key)]: !prev[String(key)] }))
+                          }
+                          aria-label="Hiện/ẩn key"
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                            {shown ? 'visibility_off' : 'visibility'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          {tab === 'general' && (
+            <section className="app-settings-pane">
+              <div className="settings-field">
+                <label>Đường dẫn FFmpeg binary</label>
+                <input
+                  type="text"
+                  className="studio-input"
+                  style={{ fontFamily: 'var(--mono)' }}
+                  placeholder="ffmpeg"
+                  value={String(draft.ffmpegPath || 'ffmpeg')}
+                  onChange={(e) => setDraft((p) => ({ ...p, ffmpegPath: e.target.value }))}
+                />
+                <span className="settings-hint">Để mặc định là `ffmpeg` nếu đã thêm vào PATH hệ thống.</span>
+              </div>
+
+              <div className="settings-field">
+                <label>CapCut Device ID (tdid)</label>
+                <input
+                  type="text"
+                  className="studio-input"
+                  style={{ fontFamily: 'var(--mono)' }}
+                  placeholder="Tùy chọn..."
+                  value={String(draft.capcutTdid || '')}
+                  onChange={(e) => setDraft((p) => ({ ...p, capcutTdid: e.target.value }))}
+                />
+              </div>
+            </section>
+          )}
+        </div>
+
+        <footer className="export-footer">
+          <button type="button" className="export-btn export-btn-secondary" onClick={onClose}>
+            Đóng
+          </button>
+          <button
+            type="button"
+            className="export-btn export-btn-primary"
+            disabled={saving}
+            onClick={handleSave}
+          >
+            {saving ? 'Đang lưu…' : 'Lưu cài đặt'}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+};

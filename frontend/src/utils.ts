@@ -1,0 +1,102 @@
+import type { Segment } from './types';
+
+export function fmtTime(sec: number, showMs = false): string {
+  const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const hh = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = Math.floor(s % 60);
+  const ms = Math.floor((s - Math.floor(s)) * 100);
+  const base = hh > 0
+    ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+    : `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  return showMs ? `${base}.${String(ms).padStart(2, '0')}` : base;
+}
+
+export function fmtSrtTime(sec: number): string {
+  const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = Math.floor(s % 60);
+  const ms = Math.round((s % 1) * 1000) % 1000;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+export function fmtVttTime(sec: number): string {
+  return fmtSrtTime(sec).replace(',', '.');
+}
+
+export function exportSubtitlesText(
+  segments: Segment[],
+  format: 'srt' | 'vtt',
+  lang: 'translation' | 'original',
+): string {
+  const blocks = segments.map((seg, i) => {
+    const t0 = format === 'srt' ? fmtSrtTime(seg.startTime) : fmtVttTime(seg.startTime);
+    const t1 = format === 'srt' ? fmtSrtTime(seg.endTime) : fmtVttTime(seg.endTime);
+    const body =
+      lang === 'translation'
+        ? (seg.subtitleText || seg.translation || seg.text || '').trim()
+        : (seg.text || '').trim();
+    return `${i + 1}\n${t0} --> ${t1}\n${body}`;
+  });
+  return format === 'vtt' ? `WEBVTT\n\n${blocks.join('\n\n')}\n` : `${blocks.join('\n\n')}\n`;
+}
+
+export function baseName(filePath: string): string {
+  if (!filePath) return '';
+  return filePath.split(/[\\/]/).pop() || filePath;
+}
+
+export function dirName(filePath: string): string {
+  if (!filePath) return '';
+  const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+  return idx >= 0 ? filePath.slice(0, idx) : '';
+}
+
+export function uid(prefix = 'id'): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const TRANSLATE_PRESETS = [
+  { value: 'default', label: 'Mặc định' },
+  { value: 'ai_tong_hop_thong_minh', label: 'AI Tổng hợp thông minh' },
+  { value: 'co_trang', label: 'Cổ trang / Kiếm hiệp' },
+  { value: 'hien_dai', label: 'Hiện đại / Đời thường' },
+  { value: 'anime', label: 'Anime / Hoạt hình' },
+  { value: 'review', label: 'Review phim' },
+  { value: 'drama', label: 'Drama / Kịch tính' },
+  { value: 'tiktok', label: 'Ngắn gọn (Short/TikTok)' },
+];
+
+export const SOURCE_LANGS = [
+  { value: 'auto', label: 'Tự nhận diện (auto)' },
+  { value: 'zh', label: 'Tiếng Trung (zh)' },
+  { value: 'en', label: 'Tiếng Anh (en)' },
+  { value: 'vi', label: 'Tiếng Việt (vi)' },
+  { value: 'ja', label: 'Tiếng Nhật (ja)' },
+  { value: 'ko', label: 'Tiếng Hàn (ko)' },
+];
+
+export const TARGET_LANGS = [
+  { value: 'vi', label: 'Tiếng Việt (vi)' },
+  { value: 'en', label: 'Tiếng Anh (en)' },
+  { value: 'zh', label: 'Tiếng Trung (zh)' },
+  { value: 'ja', label: 'Tiếng Nhật (ja)' },
+  { value: 'ko', label: 'Tiếng Hàn (ko)' },
+  { value: 'th', label: 'Tiếng Thái (th)' },
+  { value: 'id', label: 'Tiếng Indonesia (id)' },
+];
+
+export const ENGINE_LABEL: Record<string, string> = {
+  vieneu: 'VieNeu',
+  capcut: 'CapCut',
+  edge: 'Edge TTS',
+  elevenlabs: 'ElevenLabs',
+  fpt: 'FPT.AI',
+  vbee: 'Vbee',
+  zalo: 'Zalo AI',
+  minimax: 'MiniMax',
+  siliconflow: 'SiliconFlow',
+  omnivoice: 'Clone',
+  bv: 'CapCut',
+};

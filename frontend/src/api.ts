@@ -1,0 +1,255 @@
+import type { AppSettings, MediaInfo, Segment, TimingPlan, VoiceItem } from './types';
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api?: Record<string, (...args: unknown[]) => Promise<unknown>>;
+    };
+  }
+}
+
+export const isPyWebView = (): boolean => Boolean(window.pywebview);
+
+export function apiBase(): string {
+  // When served by FastAPI (production / PyWebView), same-origin relative URLs work everywhere.
+  return '';
+}
+
+export function buildWsUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/transcript/ws`;
+}
+
+export function streamFileUrl(filePath: string): string {
+  if (!filePath) return '';
+  return `${apiBase()}/api/transcript/stream-file?path=${encodeURIComponent(filePath)}`;
+}
+
+async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${apiBase()}${url}`, init);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      if (typeof err?.detail === 'string') {
+        detail = err.detail;
+      } else if (err?.detail?.message) {
+        detail = err.detail.message;
+      } else if (err?.message) {
+        detail = err.message;
+      }
+    } catch {
+      try {
+        const txt = await res.text();
+        if (txt) detail = txt.slice(0, 300);
+      } catch {
+        // ignore
+      }
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+const postJson = <T,>(url: string, body: unknown) =>
+  reqJson<T>(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+export const api = {
+  // Health & settings
+  health: () => reqJson<{ status: string }>('/health'),
+  getSettings: () => reqJson<AppSettings>('/api/transcript/settings'),
+  patchSettings: (set: Partial<AppSettings>, unset: string[] = []) =>
+    reqJson<AppSettings>('/api/transcript/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ set, unset }),
+    }),
+
+  // Native dialogs (work in PyWebView & desktop local server)
+  openVideoDialog: (multiple = false) =>
+    postJson<{ filePath?: string | null; filePaths?: string[] }>(
+      `/api/transcript/dialog/open-video?multiple=${multiple ? 'true' : 'false'}`,
+      {},
+    ),
+  openFolderDialog: () => postJson<{ dirPath?: string | null }>('/api/transcript/dialog/open-folder', {}),
+  saveSubtitlesDialog: () =>
+    postJson<{ filePath?: string | null }>('/api/transcript/dialog/save-subtitles', {}),
+  saveProjectDialog: () =>
+    postJson<{ filePath?: string | null }>('/api/transcript/dialog/save-project', {}),
+  revealInExplorer: (path: string) => postJson<{ success: boolean }>('/api/transcript/reveal-in-explorer', { path }),
+  resolveOutputPath: (candidatePath: string) =>
+    postJson<{ outputPath: string }>('/api/transcript/resolve-output-path', { candidatePath }),
+
+  // Media & project
+  probeMedia: (filePath: string, ffmpegBinPath?: string) =>
+    postJson<MediaInfo>('/api/transcript/probe-media', { filePath, ffmpegBinPath }),
+  importVideoProject: (videoPath: string) =>
+    postJson<{
+      success: boolean;
+      videoPath: string;
+      dataDir: string;
+      projectExists: boolean;
+      projectData: Record<string, unknown> | null;
+      restoredFromBackup: boolean;
+    }>('/api/transcript/import-video', { videoPath }),
+  autoSaveProject: (videoPath: string, projectData: Record<string, unknown>) =>
+    postJson<{ success: boolean; dataDir: string }>('/api/transcript/auto-save-project', {
+      videoPath,
+      projectData,
+    }),
+  saveProject: (filePath: string, projectData: Record<string, unknown>) =>
+    postJson<{ success: boolean; filePath: string }>('/api/transcript/save-project', {
+      filePath,
+      projectData,
+    }),
+  saveSubtitles: (filePath: string, content: string) =>
+    postJson<{ success: boolean; filePath: string }>('/api/transcript/save-subtitles', {
+      filePath,
+      content,
+    }),
+
+  // ASR
+  transcribeVideo: (payload: {
+    videoPath: string;
+    sourceLang: string;
+    targetLang: string;
+    transcribeEngine: string;
+    opId: string;
+  }) => postJson<Segment[]>('/api/transcript/transcribe-video', payload),
+  cancelTranscribe: (opId: string) => postJson('/api/transcript/cancel-transcribe', { opId }),
+
+  // Translation
+  translateSegments: (payload: {
+    segments: Segment[];
+    targetLang: string;
+    sourceLang: string;
+    preset: string;
+    model: string;
+    provider: string;
+    parallelJobs: number;
+    videoPath?: string;
+    opId: string;
+    polish?: boolean;
+  }) =>
+    postJson<{
+      translations?: string[];
+      ids?: string[];
+      dubbing?: Record<string, string>;
+      suspects?: unknown[];
+      detectedSourceLang?: string;
+      bible?: unknown;
+    }>('/api/transcript/translate-segments', payload),
+  cancelTranslate: (opId: string) => postJson('/api/transcript/cancel-translate', { opId }),
+  fetchTranslateModels: (opts: { provider?: string; endpoint?: string; apiKey?: string }) =>
+    postJson<Array<{ value: string; label: string }>>('/api/transcript/fetch-translate-models', opts),
+  condenseLines: (payload: {
+    items: Array<{ id: string; source?: string; full: string; read: string; budgetSyl: number }>;
+    targetLang: string;
+    provider?: string;
+    model?: string;
+    opId?: string;
+  }) => postJson<{ takes: Record<string, string | null> }>('/api/transcript/condense-lines', payload),
+
+  // Voices & TTS
+  getVoices: () => reqJson<VoiceItem[]>('/api/transcript/voices'),
+  getVoiceFavorites: () => reqJson<{ favorites: string[] }>('/api/user/voice-favorites'),
+  setVoiceFavorite: (voiceId: string, favorite: boolean) =>
+    postJson<{ favorites: string[] }>('/api/user/voice-favorites', { voiceId, favorite }),
+  createUserVoice: (form: FormData) =>
+    reqJson<{ success: boolean; message: string; voice: VoiceItem }>('/api/user/voices', {
+      method: 'POST',
+      body: form,
+    }),
+  deleteUserVoice: (voiceId: string) =>
+    reqJson<{ success: boolean }>(`/api/user/voices/${encodeURIComponent(voiceId)}`, {
+      method: 'DELETE',
+    }),
+  generateTtsSingle: (payload: {
+    text: string;
+    voiceId: string;
+    engine?: string;
+    destPath?: string;
+    speed?: number;
+    opId?: string;
+  }) =>
+    postJson<{
+      success: boolean;
+      outputPath: string;
+      validAudio: boolean;
+      durationSeconds: number;
+      sizeBytes: number;
+      engine: string;
+      voiceId: string;
+    }>('/api/transcript/generate-tts', payload),
+  generateTtsBatch: (payload: {
+    opId: string;
+    language: string;
+    items: Array<{
+      id: string;
+      text: string;
+      voiceId: string;
+      destPath: string;
+      speed: number;
+      startTime?: number;
+      endTime?: number;
+    }>;
+  }) =>
+    postJson<{
+      success: boolean;
+      results: Array<{
+        id: string;
+        success: boolean;
+        outputPath: string;
+        durationSeconds: number;
+        validAudio: boolean;
+        error?: string;
+      }>;
+      failed: number;
+      cancelled: boolean;
+    }>('/api/transcript/generate-tts-batch', payload),
+  cancelTts: (opId: string) => postJson('/api/transcript/cancel-tts', { opId }),
+
+  // Timing
+  computeTimingPlan: (payload: {
+    segments: Segment[];
+    totalDuration?: number;
+    mediaDuration?: number;
+    globalVoiceRate?: number;
+    suggestRate?: boolean;
+    voiceId?: string;
+  }) => postJson<TimingPlan>('/api/transcript/compute-timing-plan', payload),
+  verifyDubbingFit: (payload: {
+    segments: Segment[];
+    totalDuration?: number;
+    globalVoiceRate?: number;
+  }) =>
+    postJson<{
+      restores: string[];
+      restoreHints: string[];
+      condense: Array<{ id: string; budgetSyl: number; budgetMinSyl: number; realSylPerSec: number }>;
+      stats: { measured: number; unreliable: number };
+    }>('/api/transcript/verify-dubbing-fit', payload),
+
+  // Export & Pipeline
+  exportVideo: (payload: Record<string, unknown>) =>
+    postJson<{ success: boolean; opId: string; outputFilePath: string; cancelled?: boolean }>(
+      '/api/transcript/export-video',
+      payload,
+    ),
+  cancelExport: (opId: string) => postJson('/api/transcript/cancel-export', { opId }),
+  runPipeline: (payload: Record<string, unknown>) =>
+    postJson<{
+      success: boolean;
+      opId: string;
+      outputFilePath: string;
+      segmentsCount: number;
+      segments: Segment[];
+      timingPlan?: TimingPlan;
+      cancelled?: boolean;
+    }>('/api/transcript/pipeline', payload),
+  cancelPipeline: (opId: string) => postJson('/api/transcript/cancel-pipeline', { opId }),
+};

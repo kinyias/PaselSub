@@ -1,0 +1,437 @@
+import React, { useEffect, useState } from 'react';
+import { message } from 'antd';
+import { api } from '../api';
+import type { AspectRatioOption, Segment } from '../types';
+import { dirName } from '../utils';
+
+interface ExportModalProps {
+  open: boolean;
+  onClose: () => void;
+  sourceVideo: string;
+  segments: Segment[];
+  fitMode: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
+  globalVoiceRate: number;
+  videoVolume: number;
+  ttsVolume: number;
+  aspectRatio: AspectRatioOption;
+  exportProgress: { pct: number; stage: string; fps: string; speed: string; encoder: string } | null;
+  exporting: boolean;
+  onStartExport: (payload: Record<string, unknown>) => void;
+  onCancelExport: () => void;
+  lastExportedPath: string | null;
+}
+
+export const ExportModal: React.FC<ExportModalProps> = ({
+  open,
+  onClose,
+  sourceVideo,
+  segments,
+  fitMode,
+  globalVoiceRate,
+  videoVolume,
+  ttsVolume,
+  exportProgress,
+  exporting,
+  onStartExport,
+  onCancelExport,
+  lastExportedPath,
+}) => {
+  const [outputPath, setOutputPath] = useState('');
+  const [resolutionH, setResolutionH] = useState<string>('');
+  const [fps, setFps] = useState<string>('');
+  const [bitrateKbps, setBitrateKbps] = useState<string>('');
+  const [codec, setCodec] = useState<'h264' | 'hevc'>('h264');
+  const [container, setContainer] = useState<'mp4' | 'mov' | 'mkv'>('mp4');
+  const [qualityPreset, setQualityPreset] = useState('18:medium');
+  const [localFitMode, setLocalFitMode] = useState(fitMode);
+  const [localVideoVol, setLocalVideoVol] = useState(videoVolume);
+  const [localTtsVol, setLocalTtsVol] = useState(ttsVolume);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [burnOverlays, setBurnOverlays] = useState(true);
+
+  useEffect(() => {
+    if (!open) return;
+    setLocalFitMode(fitMode);
+    setLocalVideoVol(videoVolume);
+    setLocalTtsVol(ttsVolume);
+  }, [open, fitMode, videoVolume, ttsVolume]);
+
+  useEffect(() => {
+    if (!open || !sourceVideo) return;
+    const base = sourceVideo.replace(/\.[^.\\/]+$/, '');
+    const cand = `${base}_paselsub.${container}`;
+    api
+      .resolveOutputPath(cand)
+      .then((r) => setOutputPath(r.outputPath || cand))
+      .catch(() => setOutputPath(cand));
+  }, [open, sourceVideo, container]);
+
+  if (!open) return null;
+
+  const pickFolder = async () => {
+    try {
+      const res = await api.openFolderDialog();
+      if (res.dirPath) {
+        const stem = (sourceVideo.split(/[\\/]/).pop() || 'output').replace(/\.[^.]+$/, '');
+        setOutputPath(`${res.dirPath}\\${stem}_paselsub.${container}`);
+      }
+    } catch {
+      message.warning('Không mở được hộp thoại chọn thư mục.');
+    }
+  };
+
+  const handleSubmit = () => {
+    if (!outputPath.trim()) {
+      message.warning('Hãy nhập đường dẫn file xuất.');
+      return;
+    }
+    const [crfStr, preset] = qualityPreset.split(':');
+    onStartExport({
+      sourceVideo,
+      outputFilePath: outputPath.trim(),
+      segments,
+      fitMode: localFitMode,
+      voiceRate: globalVoiceRate,
+      videoVolume: localVideoVol,
+      ttsVolume: localTtsVol,
+      resolutionH: resolutionH ? Number(resolutionH) : null,
+      fps: fps ? Number(fps) : null,
+      bitrateKbps: bitrateKbps ? Number(bitrateKbps) : null,
+      codec,
+      container,
+      preset: preset || 'medium',
+      crf: Number(crfStr || 18),
+      burnSubtitles,
+      burnOverlays,
+      allowInfeasible: true,
+    });
+  };
+
+  const showProgress = exporting || Boolean(exportProgress && exportProgress.pct > 0);
+  const donePath = !exporting && lastExportedPath ? lastExportedPath : null;
+
+  return (
+    <div
+      id="export-modal"
+      className="export-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !exporting) onClose();
+      }}
+    >
+      <div className="export-card">
+        <header className="export-header">
+          <div>
+            <h2>Xuất Video</h2>
+            <p id="export-source-info">
+              {resolutionH ? `Độ phân giải xuất: ${resolutionH}p` : 'Đầu ra giữ nguyên độ phân giải gốc.'}
+            </p>
+          </div>
+          <button
+            id="export-modal-close"
+            type="button"
+            className="export-close"
+            title="Đóng"
+            disabled={exporting}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </header>
+
+        {!showProgress ? (
+          <>
+            <div id="export-options-view" className="export-view">
+              <div className="export-field">
+                <label className="export-label" htmlFor="export-output-filename">
+                  Đường dẫn file xuất
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    id="export-output-filename"
+                    type="text"
+                    className="export-input"
+                    style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}
+                    value={outputPath}
+                    onChange={(e) => setOutputPath(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="export-btn export-btn-secondary"
+                    style={{ flexShrink: 0, height: 32, padding: '0 10px' }}
+                    onClick={pickFolder}
+                    title="Chọn thư mục xuất"
+                  >
+                    Chọn…
+                  </button>
+                </div>
+              </div>
+
+              <div className="export-grid">
+                <div className="export-field">
+                  <label className="export-label" htmlFor="export-fit-mode">
+                    Khớp giọng đọc với video
+                  </label>
+                  <select
+                    id="export-fit-mode"
+                    className="export-select"
+                    value={localFitMode}
+                    onChange={(e) =>
+                      setLocalFitMode(e.target.value as 'natural_flow' | 'speed_up_tts' | 'stretch_video')
+                    }
+                  >
+                    <option value="natural_flow">Tự nhiên — mượn khoảng trống + slow theo cụm</option>
+                    <option value="stretch_video">Kéo dãn video theo giọng đọc</option>
+                    <option value="speed_up_tts">Tăng tốc TTS (giữ tốc độ video)</option>
+                  </select>
+                </div>
+
+                <div className="export-field">
+                  <label className="export-label" htmlFor="export-quality-preset">
+                    Chất lượng
+                  </label>
+                  <select
+                    id="export-quality-preset"
+                    className="export-select"
+                    value={qualityPreset}
+                    onChange={(e) => setQualityPreset(e.target.value)}
+                  >
+                    <option value="18:medium">Cao — CRF 18 / medium</option>
+                    <option value="21:fast">Cân bằng — CRF 21 / fast</option>
+                    <option value="26:veryfast">Nhẹ — CRF 26 / veryfast</option>
+                  </select>
+                </div>
+
+                <div className="export-grid-2" style={{ gridColumn: '1 / -1' }}>
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-video-volume">
+                      Âm lượng video
+                    </label>
+                    <input
+                      id="export-video-volume"
+                      type="number"
+                      min={0}
+                      max={5}
+                      step={0.1}
+                      className="export-input"
+                      style={{ fontFamily: 'var(--mono)' }}
+                      value={localVideoVol}
+                      onChange={(e) => setLocalVideoVol(parseFloat(e.target.value) || 0)}
+                    />
+                  </div>
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-tts-volume">
+                      Âm lượng TTS
+                    </label>
+                    <input
+                      id="export-tts-volume"
+                      type="number"
+                      min={0}
+                      max={5}
+                      step={0.1}
+                      className="export-input"
+                      style={{ fontFamily: 'var(--mono)' }}
+                      value={localTtsVol}
+                      onChange={(e) => setLocalTtsVol(parseFloat(e.target.value) || 0)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div id="export-encode-group" className="export-encode">
+                <span className="export-label" style={{ textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: 10 }}>
+                  Thông số xuất
+                </span>
+                <div className="export-grid">
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-resolution">
+                      Độ phân giải
+                    </label>
+                    <select
+                      id="export-resolution"
+                      className="export-select"
+                      value={resolutionH}
+                      onChange={(e) => setResolutionH(e.target.value)}
+                    >
+                      <option value="">Giữ nguyên (như video gốc)</option>
+                      <option value="2160">4K — 2160p</option>
+                      <option value="1440">2K — 1440p</option>
+                      <option value="1080">Full HD — 1080p</option>
+                      <option value="720">HD — 720p</option>
+                      <option value="480">SD — 480p</option>
+                    </select>
+                  </div>
+
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-fps">
+                      Tốc độ khung hình
+                    </label>
+                    <select
+                      id="export-fps"
+                      className="export-select"
+                      value={fps}
+                      onChange={(e) => setFps(e.target.value)}
+                    >
+                      <option value="">Giữ nguyên</option>
+                      <option value="24">24 fps</option>
+                      <option value="25">25 fps</option>
+                      <option value="30">30 fps</option>
+                      <option value="50">50 fps</option>
+                      <option value="60">60 fps</option>
+                    </select>
+                  </div>
+
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-bitrate">
+                      Bit rate
+                    </label>
+                    <select
+                      id="export-bitrate"
+                      className="export-select"
+                      value={bitrateKbps}
+                      onChange={(e) => setBitrateKbps(e.target.value)}
+                    >
+                      <option value="">Đề xuất (theo Chất lượng)</option>
+                      <option value="24000">Rất cao — 24 Mbps</option>
+                      <option value="16000">Cao — 16 Mbps</option>
+                      <option value="8000">Vừa — 8 Mbps</option>
+                      <option value="4000">Thấp — 4 Mbps</option>
+                    </select>
+                  </div>
+
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-codec">
+                      Codec
+                    </label>
+                    <select
+                      id="export-codec"
+                      className="export-select"
+                      value={codec}
+                      onChange={(e) => setCodec(e.target.value as 'h264' | 'hevc')}
+                    >
+                      <option value="h264">H.264 (mở được trên mọi máy)</option>
+                      <option value="hevc">HEVC / H.265 (file nhỏ hơn)</option>
+                    </select>
+                  </div>
+
+                  <div className="export-field">
+                    <label className="export-label" htmlFor="export-format">
+                      Định dạng
+                    </label>
+                    <select
+                      id="export-format"
+                      className="export-select"
+                      value={container}
+                      onChange={(e) => setContainer(e.target.value as 'mp4' | 'mov' | 'mkv')}
+                    >
+                      <option value="mp4">MP4</option>
+                      <option value="mov">MOV</option>
+                      <option value="mkv">MKV</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="export-checks">
+                <label className="export-check">
+                  <input
+                    id="export-burn-subtitles"
+                    type="checkbox"
+                    checked={burnSubtitles}
+                    onChange={(e) => setBurnSubtitles(e.target.checked)}
+                  />
+                  <span>Ghi phụ đề vào video</span>
+                </label>
+                <label className="export-check">
+                  <input
+                    id="export-burn-overlays"
+                    type="checkbox"
+                    checked={burnOverlays}
+                    onChange={(e) => setBurnOverlays(e.target.checked)}
+                  />
+                  <span>Ghi lớp phủ vào video</span>
+                </label>
+              </div>
+            </div>
+
+            <footer id="export-options-footer" className="export-footer">
+              <button
+                id="export-cancel-options"
+                type="button"
+                className="export-btn export-btn-secondary"
+                onClick={onClose}
+              >
+                Đóng
+              </button>
+              <button
+                id="export-start-btn"
+                type="button"
+                className="export-btn export-btn-primary"
+                onClick={handleSubmit}
+              >
+                Bắt đầu xuất
+              </button>
+            </footer>
+          </>
+        ) : (
+          <>
+            <div id="export-progress-view" className="export-view">
+              <div className="export-progress-track">
+                <div
+                  id="export-progress-fill"
+                  className="export-progress-fill"
+                  style={{ width: `${Math.min(100, Math.round(exportProgress?.pct || 0))}%` }}
+                />
+              </div>
+              <div className="export-progress-row">
+                <span id="export-progress-text">
+                  {exportProgress?.stage || (exporting ? 'Đang xuất video…' : 'Hoàn tất')}
+                  {' '}
+                  ({Math.round(exportProgress?.pct || 0)}%)
+                </span>
+                <span id="export-speed-text" className="export-progress-meta">
+                  fps {exportProgress?.fps || '—'} / speed {exportProgress?.speed || '—'}
+                </span>
+              </div>
+              {donePath && (
+                <div id="export-done-view" className="export-done">
+                  <div>Xuất video hoàn tất.</div>
+                  <div id="export-output-path" className="export-done-path">
+                    {donePath}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <footer id="export-progress-footer" className="export-footer">
+              {donePath && (
+                <button
+                  type="button"
+                  className="export-btn export-btn-secondary"
+                  onClick={() => api.revealInExplorer(dirName(donePath) || donePath).catch(() => {})}
+                >
+                  Mở thư mục
+                </button>
+              )}
+              <button
+                type="button"
+                className="export-btn export-btn-secondary"
+                onClick={onClose}
+              >
+                Ẩn
+              </button>
+              {exporting && (
+                <button
+                  type="button"
+                  className="export-btn export-btn-danger"
+                  onClick={onCancelExport}
+                >
+                  Hủy
+                </button>
+              )}
+            </footer>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

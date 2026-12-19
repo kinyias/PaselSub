@@ -1,0 +1,151 @@
+"""Video transcription action handler (converted from `em` in `node_helper.js`)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import uuid
+from typing import Any, Callable
+
+from ..asr.audio import denoise_audio
+from ..asr.bcut import BCutASR, bcut_on_cooldown
+from ..asr.capcut import is_on_cooldown
+from ..asr.capcut_chunked import transcribe_capcut_chunked
+from ..asr.groq import GroqSTT
+from ..asr.selector import choose_asr_engines
+from ..helpers import emit_event, log_message, unique_temp_token
+
+
+def transcribe_video(
+    data: dict[str, Any],
+    settings: dict[str, Any] | None = None,
+    log_fn: Callable[[str], None] | None = None,
+    event_fn: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    settings = settings or {}
+    video_path = data.get("videoPath")
+    source_lang = data.get("sourceLang")
+    transcribe_engine = data.get("transcribeEngine") or "auto"
+    video_segments = data.get("videoSegments")
+    op_id = data.get("opId")
+
+    denoised_path = os.path.join(tempfile.gettempdir(), f"denoised_{unique_temp_token()}.mp3")
+    send_log = log_fn or log_message
+    send_event = event_fn or emit_event
+
+    def emit_progress(stage: str, extra: dict[str, Any] | None = None) -> None:
+        if op_id:
+            payload: dict[str, Any] = {
+                "type": "progress",
+                "op": "transcribe",
+                "opId": op_id,
+                "stage": stage,
+            }
+            if extra:
+                payload.update(extra)
+            send_event(payload)
+
+    choice = choose_asr_engines(
+        transcribe_engine,
+        source_lang,
+        {"groqApiKey": settings.get("groqApiKey")},
+    )
+    if choice.get("skipNote"):
+        send_log(f"[Transcribe] {choice['skipNote']}")
+    if choice.get("autoHint"):
+        send_log(f"[Transcribe] {choice['autoHint']}")
+    if choice.get("missingGroqKey"):
+        raise RuntimeError(
+            f'Ngôn ngữ gốc "{source_lang or "auto"}" cần Groq Whisper '
+            "(BCut/CapCut chỉ nhận tiếng Trung + tiếng Anh). "
+            "Hãy nhập Groq API key ở mục Nhận dạng giọng nói rồi thử lại."
+        )
+
+    ffmpeg_bin = settings.get("ffmpegPath") or "ffmpeg"
+    engines: list[str] = choice.get("engines") or []
+    if engines:
+        emit_progress("denoise")
+        try:
+            denoise_audio(ffmpeg_bin, str(video_path), denoised_path, video_segments)
+            send_log("[Transcribe] Audio denoised successfully")
+        except Exception as exc:
+            send_log(f"[Transcribe] {exc}")
+            raise RuntimeError(
+                f"Không tạo được file audio cho nhận dạng: {exc}. "
+                "Kiểm tra file video còn nguyên và ffmpeg hoạt động, rồi thử lại."
+            ) from exc
+
+    segments: list[dict[str, Any]] | None = None
+    try:
+        if "bcut" in engines and os.path.exists(denoised_path):
+            try:
+                on_cd, rem = bcut_on_cooldown()
+                if on_cd:
+                    send_log(f"[Transcribe] BCut ASR is on cooldown (remaining: {rem}s), skipping...")
+                else:
+                    emit_progress("asr", {"engine": "bcut"})
+                    send_log("[Transcribe] Trying BCut ASR...")
+                    segments = BCutASR().transcribe(
+                        denoised_path,
+                        on_status=lambda msg: send_log(f"  {msg}"),
+                    )
+                    send_log(f"[Transcribe] BCut ASR success: {len(segments)} segments")
+            except Exception as exc:
+                send_log(f"[Transcribe] BCut ASR failed: {exc}")
+
+        if not segments and "capcut" in engines and os.path.exists(denoised_path):
+            try:
+                if is_on_cooldown():
+                    send_log("[Transcribe] CapCut ASR is on cooldown, skipping...")
+                else:
+                    emit_progress("asr", {"engine": "capcut"})
+                    send_log("[Transcribe] Trying CapCut ASR...")
+                    tdid = settings.get("capcutTdid") or str(uuid.uuid4())
+                    segments = transcribe_capcut_chunked(
+                        denoised_path,
+                        ffmpeg_path=ffmpeg_bin,
+                        tdid=tdid,
+                        on_status=lambda msg: send_log(f"  {msg}"),
+                        on_progress=lambda info: emit_progress(
+                            "asr",
+                            {
+                                "engine": "capcut",
+                                "done": info.get("done"),
+                                "total": info.get("total"),
+                            },
+                        ),
+                    )
+                    send_log(f"[Transcribe] CapCut ASR success: {len(segments)} segments")
+            except Exception as exc:
+                send_log(f"[Transcribe] CapCut ASR failed: {exc}")
+
+        if not segments and "groq" in engines and settings.get("groqApiKey") and os.path.exists(denoised_path):
+            try:
+                emit_progress("asr", {"engine": "groq"})
+                send_log("[Transcribe] Trying Groq Whisper STT...")
+                lang = source_lang if (source_lang and source_lang != "auto") else None
+                segments = GroqSTT(settings.get("groqApiKey")).transcribe(denoised_path, lang)
+                send_log(f"[Transcribe] Groq STT success: {len(segments)} segments")
+            except Exception as exc:
+                send_log(f"[Transcribe] Groq STT failed: {exc}")
+    finally:
+        try:
+            if os.path.exists(denoised_path):
+                os.unlink(denoised_path)
+        except OSError:
+            pass
+
+    if segments and len(segments) > 0:
+        emit_progress("done", {"segments": len(segments)})
+        return [
+            {
+                "id": str(idx + 1),
+                "startTime": seg["startTime"],
+                "endTime": seg["endTime"],
+                "text": seg["text"],
+                "translation": "",
+            }
+            for idx, seg in enumerate(segments)
+        ]
+
+    raise RuntimeError("No ASR transcription engine succeeded.")

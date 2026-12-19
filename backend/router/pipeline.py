@@ -1,0 +1,406 @@
+"""End-to-end automated video dubbing pipeline router (pure-Python via `core.action_runner`)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
+
+from core.action_runner import ActionCancelledError, ActionError, cancel_action, run_action
+from router.export import (
+    FRONTEND_DIR,
+    _EXPORT_ERROR_STATUS,
+    _export_error_body,
+    _remove_partial_output,
+    canon_path,
+)
+from service.media_service import probe_media_file
+from service.setting import load_transcript_settings
+from service.vieneu_tts import cancel_tts_op, generate_tts_batch_sync, normalize_voice_id
+
+logger = logging.getLogger("router_pipeline")
+
+router = APIRouter(prefix="/api/transcript", tags=["pipeline"])
+
+ACTIVE_PIPELINES: Dict[str, Dict[str, Any]] = {}
+
+
+class PipelineRequest(BaseModel):
+    videoPath: Optional[str] = None
+    video_path: Optional[str] = None
+    sourceVideo: Optional[str] = None
+    outputFilePath: Optional[str] = None
+    output_file_path: Optional[str] = None
+    output_path: Optional[str] = None
+    opId: Optional[str] = None
+
+    # 1. Transcribe
+    transcribeEngine: Optional[str] = None
+    sourceLang: Optional[str] = "auto"
+    targetLang: Optional[str] = "vi"
+    videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    initialSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+
+    # 2. Translate
+    preset: Optional[str] = None
+    model: Optional[str] = None
+    provider: Optional[str] = None
+    parallelJobs: Optional[int] = None
+    glossary: Optional[List[Any]] = Field(default_factory=list)
+    bible: Optional[Any] = None
+    speakers: Optional[List[Any]] = Field(default_factory=list)
+    polish: Optional[bool] = None
+
+    # 3. TTS
+    voiceId: Optional[str] = None
+    voice: Optional[str] = None
+    ttsSpeed: Optional[float] = 1.0
+    ttsDir: Optional[str] = None
+
+    # 4. Timing
+    fitMode: Optional[str] = "natural_flow"
+    voiceRate: Optional[float] = 1.0
+    globalVoiceRate: Optional[float] = None
+    policy: Optional[Dict[str, Any]] = None
+    suggestRate: Optional[bool] = None
+    allowInfeasible: Optional[bool] = True
+
+    # 5. Export
+    burnSubtitles: Optional[bool] = True
+    burnOverlays: Optional[bool] = True
+    videoVolume: Optional[float] = 0.2
+    ttsVolume: Optional[float] = 2.5
+    speed: Optional[float] = 1.0
+    crf: Optional[int] = 18
+    exportPreset: Optional[str] = "medium"
+    resolutionH: Optional[int] = None
+    fps: Optional[float] = None
+    bitrateKbps: Optional[int] = None
+    codec: Optional[str] = "h264"
+    container: Optional[str] = "mp4"
+    ffmpegBinPath: Optional[str] = "ffmpeg"
+    overlays: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    composition: Optional[Dict[str, Any]] = None
+    background: Optional[Any] = None
+    backgroundAudioPath: Optional[str] = None
+    fontsDir: Optional[str] = None
+
+    class Config:
+        extra = "allow"
+
+
+class CancelPipelineRequest(BaseModel):
+    opId: Optional[str] = None
+    op_id: Optional[str] = None
+
+    class Config:
+        extra = "allow"
+
+
+def _update_pipeline_status(op_id: str, stage: str, message: str, percent: int) -> None:
+    if op_id:
+        ACTIVE_PIPELINES[op_id] = {
+            "opId": op_id,
+            "stage": stage,
+            "message": message,
+            "percent": percent,
+            "updatedAt": time.time(),
+        }
+
+
+def _is_vieneu_voice(voice_id: str) -> bool:
+    return str(voice_id or "").strip().lower().startswith("vieneu:")
+
+
+@router.post("/pipeline")
+@router.post("/run-pipeline")
+async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str, Any]]):
+    req = req_payload.model_dump() if hasattr(req_payload, "model_dump") else dict(req_payload)
+
+    video_path = req.get("videoPath") or req.get("video_path") or req.get("sourceVideo")
+    if not video_path:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu tham số bắt buộc 'videoPath'.")
+
+    norm_video_path = os.path.abspath(video_path)
+    if not os.path.exists(norm_video_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tệp video nguồn không tồn tại: {norm_video_path}")
+
+    op_id = req.get("opId") or f"pipeline_{uuid.uuid4().hex[:12]}"
+    settings = load_transcript_settings()
+    ffmpeg_bin = req.get("ffmpegBinPath") or settings.get("ffmpegPath") or "ffmpeg"
+
+    output_file_path = req.get("outputFilePath") or req.get("output_file_path") or req.get("output_path")
+    if not output_file_path:
+        output_file_path = str(Path(norm_video_path).parent / f"{Path(norm_video_path).stem}_dubbed.mp4")
+    output_file_path = os.path.abspath(output_file_path)
+
+    if canon_path(norm_video_path) == canon_path(output_file_path):
+        output_file_path = str(Path(norm_video_path).parent / f"{Path(norm_video_path).stem}_dubbed_{uuid.uuid4().hex[:6]}.mp4")
+
+    os.makedirs(os.path.dirname(output_file_path), exist_ok=True)
+    tts_dir = req.get("ttsDir") or os.path.join(tempfile.gettempdir(), f"dubbing_tts_{op_id}")
+    os.makedirs(tts_dir, exist_ok=True)
+
+    meta = probe_media_file(norm_video_path, ffmpeg_bin)
+    media_duration = float(meta.get("duration") or 0.0)
+    _update_pipeline_status(op_id, "init", "Khởi tạo tác vụ lồng tiếng...", 5)
+
+    segments: List[Dict[str, Any]] = []
+    try:
+        # STAGE 1: Transcribe
+        initial_segments = req.get("initialSegments") or []
+        if initial_segments and isinstance(initial_segments, list):
+            for idx, s in enumerate(initial_segments):
+                segments.append({
+                    "id": str(s.get("id") or (idx + 1)),
+                    "startTime": float(s.get("startTime", 0.0)),
+                    "endTime": float(s.get("endTime", 0.0)),
+                    "text": str(s.get("text", "")).strip(),
+                    "translation": str(s.get("translation", "")).strip(),
+                })
+        else:
+            transcribe_engine = (req.get("transcribeEngine") or settings.get("transcribeEngine") or "capcut").lower().strip()
+            source_lang = req.get("sourceLang") or settings.get("translateSourceLang") or "auto"
+            target_lang = req.get("targetLang") or settings.get("translateTargetLang") or "vi"
+            _update_pipeline_status(op_id, "transcribe", f"Đang nhận diện giọng nói ({transcribe_engine})...", 15)
+            raw_transcribe = await run_action(
+                action="transcribe-video",
+                data={
+                    "videoPath": norm_video_path,
+                    "targetLang": target_lang,
+                    "sourceLang": source_lang,
+                    "transcribeEngine": transcribe_engine,
+                    "videoSegments": req.get("videoSegments") or [],
+                    "opId": op_id,
+                },
+                settings=settings,
+            )
+            segments = [
+                {
+                    "id": str(item.get("id") or (idx + 1)),
+                    "startTime": float(item.get("startTime", 0.0)),
+                    "endTime": float(item.get("endTime", 0.0)),
+                    "text": str(item.get("text", "")).strip(),
+                    "translation": str(item.get("translation", "")).strip(),
+                }
+                for idx, item in enumerate(raw_transcribe or [])
+                if isinstance(item, dict)
+            ]
+            if not segments:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Không nhận diện được phân đoạn giọng nói nào trong video nguồn.",
+                )
+
+        # STAGE 2: Translate
+        target_lang = req.get("targetLang") or settings.get("translateTargetLang") or "vi"
+        source_lang = req.get("sourceLang") or settings.get("translateSourceLang") or "auto"
+        preset = req.get("preset") or settings.get("translatePromptPreset") or "default"
+        provider = req.get("provider") or settings.get("translateProvider") or "custom"
+        model = req.get("model") or (settings.get("customModel") if provider == "custom" else settings.get("deepseekModel")) or "deepseek-v4-flash"
+        parallel_jobs = int(req.get("parallelJobs") or settings.get("translateParallelJobs") or 1)
+
+        _update_pipeline_status(op_id, "translate", f"Đang dịch {len(segments)} câu sang '{target_lang}'...", 35)
+        translate_data: Dict[str, Any] = {
+            "segments": segments,
+            "targetLang": target_lang,
+            "source": source_lang,
+            "sourceLang": source_lang,
+            "preset": preset,
+            "model": model,
+            "provider": provider,
+            "parallelJobs": parallel_jobs,
+            "glossary": req.get("glossary") or [],
+            "bible": req.get("bible"),
+            "speakers": req.get("speakers") or [],
+            "videoPath": norm_video_path,
+            "opId": op_id,
+        }
+        if req.get("polish") is not None:
+            translate_data["polish"] = req.get("polish")
+
+        translate_res = await run_action(action="translate-segments", data=translate_data, settings=settings)
+        if isinstance(translate_res, dict):
+            translations = translate_res.get("translations") or []
+            ids = translate_res.get("ids") or []
+            dubbing_map = translate_res.get("dubbing") or {}
+            id_to_trans = {str(tid): str(translations[i]) for i, tid in enumerate(ids) if i < len(translations)}
+            for idx, seg in enumerate(segments):
+                sid = str(seg["id"])
+                trans = id_to_trans.get(sid) or (translations[idx] if idx < len(translations) else "") or seg.get("translation", "")
+                seg["translation"] = trans
+                seg["subtitleText"] = trans
+                seg["dubbingText"] = (dubbing_map.get(sid) if isinstance(dubbing_map, dict) else None) or trans
+
+        # STAGE 3: TTS (VieNeu local GPU OR PaselSub built-in TTS engines)
+        raw_voice = req.get("voiceId") or req.get("voice") or settings.get("defaultTtsVoice") or settings.get("ttsVoice") or "bv:vi_female_huong"
+        tts_speed = float(req.get("ttsSpeed") or settings.get("defaultTtsSpeed") or 1.0)
+        _update_pipeline_status(op_id, "tts", f"Đang tổng hợp giọng nói ({raw_voice})...", 55)
+
+        if _is_vieneu_voice(raw_voice):
+            voice_id = normalize_voice_id(raw_voice, "Ngọc Huyền")
+            tts_items = [
+                {
+                    "id": str(seg.get("id") or (idx + 1)),
+                    "text": str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or ".",
+                    "voiceId": voice_id,
+                    "destPath": os.path.normpath(os.path.join(tts_dir, f"tts_{seg.get('id') or (idx + 1)}.wav")),
+                    "speed": tts_speed,
+                    "startTime": float(seg.get("startTime", 0.0)),
+                    "endTime": float(seg.get("endTime", 0.0)),
+                }
+                for idx, seg in enumerate(segments)
+            ]
+            tts_res = await asyncio.to_thread(generate_tts_batch_sync, items=tts_items, op_id=op_id, language=target_lang)
+            res_map = {str(r.get("id")): r for r in (tts_res.get("results") or []) if isinstance(r, dict)}
+            for seg in segments:
+                r = res_map.get(str(seg.get("id")))
+                if r and r.get("success"):
+                    seg["audioPath"] = r.get("outputPath")
+                    seg["audioDuration"] = float(r.get("durationSeconds") or 0.0)
+        else:
+            voice_id = raw_voice
+            for idx, seg in enumerate(segments):
+                sid = str(seg.get("id") or (idx + 1))
+                spoken = str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or "."
+                dest_mp3 = os.path.normpath(os.path.join(tts_dir, f"tts_{sid}.mp3"))
+                try:
+                    await run_action(
+                        action="generate-tts",
+                        data={"text": spoken, "voiceId": voice_id, "outputPath": dest_mp3, "speed": tts_speed, "opId": op_id},
+                        settings=settings,
+                    )
+                    if os.path.exists(dest_mp3) and os.path.getsize(dest_mp3) > 44:
+                        seg["audioPath"] = dest_mp3
+                except Exception as exc:
+                    logger.warning("[Pipeline %s] TTS failed for segment %s: %s", op_id, sid, exc)
+
+        # STAGE 4: Compute Timing Plan
+        voice_rate = float(req.get("voiceRate") or req.get("globalVoiceRate") or 1.0)
+        fit_mode = req.get("fitMode") or "natural_flow"
+        video_segments = req.get("videoSegments") or []
+        _update_pipeline_status(op_id, "timing_plan", "Đang tính toán kịch bản khớp thời gian...", 75)
+
+        timing_plan = await run_action(
+            action="compute-timing-plan",
+            data={
+                "segments": segments,
+                "totalDuration": media_duration if media_duration > 0 else None,
+                "mediaDuration": media_duration if media_duration > 0 else None,
+                "globalVoiceRate": voice_rate,
+                "videoSegments": video_segments,
+                "policy": req.get("policy"),
+                "suggestRate": req.get("suggestRate"),
+                "voiceId": voice_id,
+            },
+            settings=settings,
+        )
+
+        # STAGE 5: Export Video
+        _update_pipeline_status(op_id, "export", f"Đang xuất video hoàn chỉnh ({output_file_path})...", 85)
+        fonts_dir = req.get("fontsDir") or (str(FRONTEND_DIR / "fonts") if (FRONTEND_DIR / "fonts").exists() else None)
+        bg_audio = req.get("backgroundAudioPath")
+        if bg_audio and not os.path.exists(bg_audio):
+            bg_audio = None
+
+        export_res = await run_action(
+            action="export-video",
+            data={
+                "opId": op_id,
+                "sourceVideo": norm_video_path,
+                "outputFilePath": output_file_path,
+                "segments": segments,
+                "videoSegments": video_segments,
+                "overlays": req.get("overlays") or [],
+                "speed": float(req.get("speed") or 1.0),
+                "fitMode": fit_mode,
+                "voiceRate": voice_rate,
+                "crf": int(req.get("crf") or 18),
+                "preset": req.get("exportPreset") or "medium",
+                "resolutionH": req.get("resolutionH"),
+                "fps": req.get("fps") or meta.get("fps"),
+                "bitrateKbps": req.get("bitrateKbps"),
+                "codec": req.get("codec") or "h264",
+                "container": req.get("container") or "mp4",
+                "videoVolume": float(req.get("videoVolume", 0.2)),
+                "ttsVolume": float(req.get("ttsVolume", 2.5)),
+                "backgroundAudioPath": bg_audio,
+                "burnSubtitles": req.get("burnSubtitles", True),
+                "burnOverlays": req.get("burnOverlays", True),
+                "allowInfeasible": req.get("allowInfeasible", True),
+                "ffmpegBinPath": ffmpeg_bin,
+                "fontsDir": fonts_dir,
+                "composition": req.get("composition"),
+                "background": req.get("background"),
+            },
+            settings=settings,
+        )
+
+        final_output = (export_res.get("outputFilePath") if isinstance(export_res, dict) else None) or output_file_path
+        out_size = os.path.getsize(final_output) if os.path.exists(final_output) else 0
+        _update_pipeline_status(op_id, "done", "Quy trình lồng tiếng hoàn tất thành công!", 100)
+        return {
+            "success": True,
+            "opId": op_id,
+            "sourceVideo": norm_video_path,
+            "outputFilePath": final_output,
+            "sizeBytes": out_size,
+            "message": "Dubbing pipeline completed successfully",
+            "videoDuration": media_duration,
+            "segmentsCount": len(segments),
+            "timingPlan": timing_plan,
+            "segments": segments,
+            "cancelled": False,
+        }
+    except ActionCancelledError:
+        _remove_partial_output(output_file_path)
+        cancel_tts_op(op_id)
+        _update_pipeline_status(op_id, "cancelled", "Tác vụ đã bị hủy", 0)
+        return {"success": False, "cancelled": True, "opId": op_id, "outputFilePath": output_file_path}
+    except ActionError as exc:
+        _remove_partial_output(output_file_path)
+        cancel_tts_op(op_id)
+        _update_pipeline_status(op_id, "error", f"Lỗi: {exc.message}", 0)
+        code_status = _EXPORT_ERROR_STATUS.get(exc.code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        raise HTTPException(status_code=code_status, detail=_export_error_body(exc.code, exc.message, exc.details))
+    except HTTPException:
+        _remove_partial_output(output_file_path)
+        cancel_tts_op(op_id)
+        raise
+    except Exception as exc:
+        _remove_partial_output(output_file_path)
+        cancel_tts_op(op_id)
+        _update_pipeline_status(op_id, "error", f"Lỗi không xác định: {exc}", 0)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_export_error_body("PIPELINE_FAILED", f"Lỗi thực thi pipeline: {exc}"),
+        )
+
+
+@router.post("/cancel-pipeline")
+async def api_cancel_pipeline(body: Union[CancelPipelineRequest, Dict[str, Any]]):
+    data = body.model_dump() if hasattr(body, "model_dump") else dict(body)
+    op_id = data.get("opId") or data.get("op_id") or ""
+    cancelled = False
+    if op_id:
+        cancelled = cancel_action(op_id)
+        cancel_tts_op(op_id)
+        _update_pipeline_status(op_id, "cancelled", "Yêu cầu hủy đã được tiếp nhận.", 0)
+    return {"status": "cancelled", "opId": op_id, "actionCancelled": cancelled}
+
+
+@router.get("/pipeline-status/{op_id}")
+async def api_pipeline_status(op_id: str):
+    return ACTIVE_PIPELINES.get(op_id) or {
+        "opId": op_id,
+        "status": "unknown",
+        "message": "Không tìm thấy thông tin tác vụ.",
+    }

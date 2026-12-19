@@ -1,0 +1,570 @@
+import React, { useMemo, useRef, useState } from 'react';
+import type { Segment } from '../types';
+import { fmtTime } from '../utils';
+
+interface TimelinePanelProps {
+  segments: Segment[];
+  duration: number;
+  currentTime: number;
+  isPlaying: boolean;
+  showSubtitles: boolean;
+  playbackRate: number;
+  videoVolume: number;
+  ttsVolume: number;
+  selectedId: string | null;
+  onTogglePlay: () => void;
+  onToggleSubtitles: () => void;
+  onChangePlaybackRate: (v: number) => void;
+  onChangeVideoVolume: (v: number) => void;
+  onChangeTtsVolume: (v: number) => void;
+  onSelect: (id: string) => void;
+  onSeek: (time: number) => void;
+  onAddAtPlayhead: () => void;
+  onSplitAtPlayhead: () => void;
+  onTrimLeft: () => void;
+  onTrimRight: () => void;
+  onDuplicateSelected: () => void;
+  onDeleteSelected: () => void;
+}
+
+export const TimelinePanel: React.FC<TimelinePanelProps> = ({
+  segments,
+  duration,
+  currentTime,
+  isPlaying,
+  showSubtitles,
+  playbackRate,
+  videoVolume,
+  ttsVolume,
+  selectedId,
+  onTogglePlay,
+  onToggleSubtitles,
+  onChangePlaybackRate,
+  onChangeVideoVolume,
+  onChangeTtsVolume,
+  onSelect,
+  onSeek,
+  onAddAtPlayhead,
+  onSplitAtPlayhead,
+  onTrimLeft,
+  onTrimRight,
+  onDuplicateSelected,
+  onDeleteSelected,
+}) => {
+  const [pxPerSec, setPxPerSec] = useState(44);
+  const [height, setHeight] = useState(263);
+  const [bookmarks, setBookmarks] = useState<number[]>([]);
+  const [muteTts, setMuteTts] = useState(false);
+  const scrubbingRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [viewportW, setViewportW] = useState(900);
+
+  const safeDur = useMemo(() => {
+    const segMax = segments.reduce((m, s) => Math.max(m, s.endTime || 0, s.plannedEnd || 0), 0);
+    return Math.max(12, duration || 0, segMax + 2);
+  }, [segments, duration]);
+
+  const trackWidth = Math.max(820, Math.round(safeDur * pxPerSec));
+
+  const ticks = useMemo(() => {
+    const step = pxPerSec >= 75 ? 1 : pxPerSec >= 35 ? 2 : pxPerSec >= 18 ? 5 : 10;
+    const out: number[] = [];
+    for (let t = 0; t <= safeDur; t += step) out.push(t);
+    return out;
+  }, [safeDur, pxPerSec]);
+
+  const seekFromEvent = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    onSeek(Math.max(0, Math.min(safeDur, x / pxPerSec)));
+  };
+
+  const toggleBookmarkAtPlayhead = () => {
+    setBookmarks((prev) => {
+      const hit = prev.findIndex((b) => Math.abs(b - currentTime) < 0.05);
+      if (hit >= 0) return prev.filter((_, i) => i !== hit);
+      return [...prev, currentTime].sort((a, b) => a - b);
+    });
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = height;
+    const onMove = (mv: MouseEvent) => {
+      setHeight(Math.max(170, Math.min(420, startH - (mv.clientY - startY))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const rangeFill = (val: number, min: number, max: number) =>
+    ({ '--tl-range-fill': `${Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))}%` }) as React.CSSProperties;
+
+  const zoomSliderVal = Math.round(((pxPerSec - 12) / (150 - 12)) * 1000);
+  const thumbW = Math.max(34, Math.min(viewportW, (viewportW / Math.max(1, trackWidth)) * viewportW));
+  const maxScroll = Math.max(1, trackWidth - viewportW);
+  const thumbLeft = (scrollLeft / maxScroll) * Math.max(0, viewportW - thumbW);
+
+  return (
+    <div id="timeline-panel" style={{ height }}>
+      <div
+        id="timeline-panel-resize-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        title="Kéo để đổi chiều cao · nhấp đúp để đặt lại"
+        onMouseDown={startResize}
+        onDoubleClick={() => setHeight(263)}
+      />
+
+      {/* Timeline Toolbar (1:1 with reference #timeline-toolbar) */}
+      <div id="timeline-toolbar">
+        {/* Left: timestamp + edit tools */}
+        <div className="tl-toolbar-side" style={{ justifyContent: 'flex-start' }}>
+          <span id="timestamp-viewer">{fmtTime(currentTime, true)}</span>
+          <div className="tl-toolbar-sep" />
+          <button
+            id="timeline-split-btn"
+            type="button"
+            title="Cắt tại playhead (S)"
+            className="timeline-toolbar-btn"
+            onClick={onSplitAtPlayhead}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              content_cut
+            </span>
+          </button>
+          <button
+            id="timeline-split-left-btn"
+            type="button"
+            title="Cắt bỏ phần trái"
+            className="timeline-toolbar-btn"
+            disabled={!selectedId}
+            onClick={onTrimLeft}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              format_align_left
+            </span>
+          </button>
+          <button
+            id="timeline-split-right-btn"
+            type="button"
+            title="Cắt bỏ phần phải"
+            className="timeline-toolbar-btn"
+            disabled={!selectedId}
+            onClick={onTrimRight}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              format_align_right
+            </span>
+          </button>
+          <button
+            id="timeline-duplicate-btn"
+            type="button"
+            title="Nhân bản (D)"
+            className="timeline-toolbar-btn"
+            disabled={!selectedId}
+            onClick={onDuplicateSelected}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              content_copy
+            </span>
+          </button>
+          <button
+            type="button"
+            title="Thêm câu tại playhead"
+            className="timeline-toolbar-btn"
+            onClick={onAddAtPlayhead}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              add
+            </span>
+          </button>
+          <button
+            id="timeline-delete-btn"
+            type="button"
+            title="Xóa (Delete)"
+            className="timeline-toolbar-btn"
+            disabled={!selectedId}
+            onClick={onDeleteSelected}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              delete
+            </span>
+          </button>
+          <button
+            id="timeline-bookmark-btn"
+            type="button"
+            title="Thêm/xóa đánh dấu tại playhead"
+            className="timeline-toolbar-btn"
+            onClick={toggleBookmarkAtPlayhead}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              bookmark
+            </span>
+          </button>
+        </div>
+
+        {/* Center: round gold play button */}
+        <div className="tl-toolbar-center">
+          <button
+            id="play-btn"
+            type="button"
+            title="Phát / tạm dừng (Space)"
+            onClick={onTogglePlay}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+              {isPlaying ? 'pause' : 'play_arrow'}
+            </span>
+          </button>
+        </div>
+
+        {/* Right: speed + audio mix + zoom */}
+        <div className="tl-toolbar-side" style={{ justifyContent: 'flex-end' }}>
+          <span className="tl-speed-group" title="Tốc độ phát">
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              speed
+            </span>
+            <input
+              id="speed-slider"
+              type="range"
+              min={0.5}
+              max={2}
+              step={0.1}
+              value={playbackRate}
+              style={rangeFill(playbackRate, 0.5, 2)}
+              onChange={(e) => onChangePlaybackRate(parseFloat(e.target.value))}
+            />
+            <span
+              id="speed-val"
+              style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--ink-2)', minWidth: 28 }}
+            >
+              {playbackRate.toFixed(1)}x
+            </span>
+          </span>
+
+          <span id="video-volume-group" className="tl-volume-group" title="Âm lượng video">
+            <span id="video-volume-icon" className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              movie
+            </span>
+            <input
+              id="video-volume-slider"
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              value={videoVolume}
+              style={rangeFill(videoVolume, 0, 2)}
+              onChange={(e) => onChangeVideoVolume(parseFloat(e.target.value))}
+            />
+            <span
+              id="video-volume-val"
+              style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--ink-2)', minWidth: 28 }}
+            >
+              {videoVolume.toFixed(1)}x
+            </span>
+          </span>
+
+          <span className="tl-volume-group" title="Âm lượng TTS">
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              record_voice_over
+            </span>
+            <input
+              id="tts-volume-slider"
+              type="range"
+              min={0}
+              max={4}
+              step={0.1}
+              value={ttsVolume}
+              style={rangeFill(ttsVolume, 0, 4)}
+              onChange={(e) => onChangeTtsVolume(parseFloat(e.target.value))}
+            />
+            <span
+              id="tts-volume-val"
+              style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--ink-2)', minWidth: 28 }}
+            >
+              {ttsVolume.toFixed(1)}x
+            </span>
+          </span>
+
+          <div className="tl-toolbar-sep" />
+
+          <button
+            id="zoom-out-btn"
+            type="button"
+            title="Thu nhỏ timeline"
+            className="timeline-toolbar-btn"
+            onClick={() => setPxPerSec((z) => Math.max(12, z - 10))}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              zoom_out
+            </span>
+          </button>
+          <input
+            id="zoom-slider"
+            className="tl-zoom-slider"
+            type="range"
+            min={0}
+            max={1000}
+            step={1}
+            value={zoomSliderVal}
+            style={rangeFill(zoomSliderVal, 0, 1000)}
+            onChange={(e) => setPxPerSec(12 + (Number(e.target.value) / 1000) * (150 - 12))}
+          />
+          <button
+            id="zoom-in-btn"
+            type="button"
+            title="Phóng to timeline"
+            className="timeline-toolbar-btn"
+            onClick={() => setPxPerSec((z) => Math.min(150, z + 10))}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              zoom_in
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Tracks Area */}
+      <div id="timeline-tracks-area" className="flex-1 relative flex overflow-hidden" style={{ minHeight: 0 }}>
+        {/* Left Labels Column (64px matching reference) */}
+        <div
+          id="timeline-labels-column"
+          className="flex flex-col select-none shrink-0 min-h-0"
+          style={{ width: 64, borderRight: '1px solid var(--oc-border)', background: 'transparent' }}
+        >
+          <div style={{ height: 24, flexShrink: 0 }} />
+          <div style={{ height: 15, flexShrink: 0 }} />
+
+          <div className="tl-track-label" style={{ height: 38 }}>
+            <span
+              role="button"
+              tabIndex={0}
+              className={`tl-label-toggle${!showSubtitles ? ' muted' : ''}`}
+              title="Ẩn/hiện phụ đề"
+              onClick={onToggleSubtitles}
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                {showSubtitles ? 'visibility' : 'visibility_off'}
+              </span>
+            </span>
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              subtitles
+            </span>
+          </div>
+
+          <div className="tl-track-label" style={{ height: 38 }}>
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              movie
+            </span>
+          </div>
+
+          <div className="tl-track-label" style={{ height: 38 }}>
+            <span
+              role="button"
+              tabIndex={0}
+              className={`tl-label-toggle${muteTts ? ' muted' : ''}`}
+              title="Bật/tắt track TTS"
+              onClick={() => setMuteTts((v) => !v)}
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                {muteTts ? 'volume_off' : 'volume_up'}
+              </span>
+            </span>
+            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+              record_voice_over
+            </span>
+          </div>
+
+          <div style={{ flex: 1 }} />
+          <div style={{ height: 11, flexShrink: 0 }} />
+        </div>
+
+        {/* Right Scrollable Content */}
+        <div id="timeline-scroll-shell" className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <div
+            ref={scrollContainerRef}
+            id="timeline-scroll-container"
+            className="flex-1 min-w-0 min-h-0 overflow-x-auto overflow-y-hidden flex flex-col"
+            onScroll={(e) => {
+              setScrollLeft(e.currentTarget.scrollLeft);
+              setViewportW(e.currentTarget.clientWidth);
+            }}
+          >
+            <div style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+              {/* Ruler Row */}
+              <div
+                id="timeline-ruler"
+                onMouseDown={(e) => {
+                  scrubbingRef.current = true;
+                  seekFromEvent(e);
+                }}
+                onMouseMove={(e) => {
+                  if (scrubbingRef.current) seekFromEvent(e);
+                }}
+                onMouseUp={() => {
+                  scrubbingRef.current = false;
+                }}
+                onMouseLeave={() => {
+                  scrubbingRef.current = false;
+                }}
+              >
+                {ticks.map((t) => (
+                  <div
+                    key={t}
+                    className="tl-ruler-label"
+                    style={{ left: t * pxPerSec }}
+                  >
+                    {fmtTime(t)}
+                  </div>
+                ))}
+              </div>
+
+              {/* Bookmarks Row */}
+              <div id="timeline-bookmarks-row">
+                {bookmarks.map((b) => (
+                  <div
+                    key={b}
+                    className="tl-bookmark"
+                    style={{ left: b * pxPerSec - 5 }}
+                    title={`Bookmark ${fmtTime(b, true)} (bấm để tua)`}
+                    onClick={() => onSeek(b)}
+                  />
+                ))}
+              </div>
+
+              {/* Fixed Subtitle Track (#5DBAA0 teal) */}
+              <div
+                className={!showSubtitles ? 'tl-row-off' : ''}
+                style={{
+                  position: 'relative',
+                  height: 38,
+                  borderBottom: '1px solid #141414',
+                  flexShrink: 0,
+                }}
+                onClick={seekFromEvent}
+              >
+                {segments.map((seg) => {
+                  const left = seg.startTime * pxPerSec + 1;
+                  const width = Math.max(8, (seg.endTime - seg.startTime) * pxPerSec - 2);
+                  return (
+                    <div
+                      key={seg.id}
+                      className={`tl-el tl-el-sub${seg.id === selectedId ? ' tl-selected' : ''}`}
+                      style={{ left, width, top: 4, height: 30, cursor: 'pointer' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelect(seg.id);
+                        onSeek(seg.startTime);
+                      }}
+                      title={seg.translation || seg.text}
+                    >
+                      {width >= 20 && (
+                        <span className="tl-el-label">{seg.translation || seg.text || '...'}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Video Track */}
+              <div
+                style={{
+                  position: 'relative',
+                  height: 38,
+                  borderBottom: '1px solid #141414',
+                  flexShrink: 0,
+                }}
+                onClick={seekFromEvent}
+              >
+                {duration > 0 && (
+                  <div
+                    className="tl-el tl-el-video"
+                    style={{ left: 1, width: Math.max(20, duration * pxPerSec - 2), top: 4, height: 30 }}
+                  >
+                    <span className="tl-el-label" style={{ color: 'var(--muted)' }}>
+                      Video gốc · {fmtTime(duration)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* TTS Audio Track (#8F5DBA purple with waveform stripes) */}
+              <div
+                className={muteTts ? 'tl-row-off' : ''}
+                style={{
+                  position: 'relative',
+                  height: 38,
+                  borderBottom: '1px solid #141414',
+                  flexShrink: 0,
+                }}
+                onClick={seekFromEvent}
+              >
+                {segments
+                  .filter((s) => Boolean(s.audioPath))
+                  .map((seg) => {
+                    const start = seg.plannedStart ?? seg.startTime;
+                    const dur = seg.audioDuration || Math.max(0.2, seg.endTime - seg.startTime);
+                    const left = start * pxPerSec + 1;
+                    const width = Math.max(8, dur * pxPerSec - 2);
+                    return (
+                      <div
+                        key={`tts-${seg.id}`}
+                        className={`tl-el tl-el-tts${seg.id === selectedId ? ' tl-selected' : ''}`}
+                        style={{ left, width, top: 4, height: 30, cursor: 'pointer' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelect(seg.id);
+                          onSeek(start);
+                        }}
+                        title={`TTS · ${dur.toFixed(2)}s`}
+                      >
+                        {width >= 26 && (
+                          <span className="tl-el-label" style={{ textShadow: '0 1px 2px rgba(0,0,0,0.6)' }}>
+                            {dur.toFixed(1)}s
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {/* Playhead Stick + Handle */}
+              <div
+                id="playhead-stick"
+                style={{ left: currentTime * pxPerSec, pointerEvents: 'none' }}
+              >
+                <div id="playhead-handle" />
+              </div>
+            </div>
+          </div>
+
+          {/* Custom Horizontal Scrollbar */}
+          <div
+            id="timeline-horizontal-scrollbar"
+            onClick={(e) => {
+              const el = scrollContainerRef.current;
+              if (!el) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+              el.scrollLeft = ratio * Math.max(0, el.scrollWidth - el.clientWidth);
+            }}
+          >
+            <div
+              id="timeline-horizontal-scrollbar-thumb"
+              style={{
+                width: trackWidth > viewportW ? thumbW : '100%',
+                transform: `translateX(${thumbLeft}px)`,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
