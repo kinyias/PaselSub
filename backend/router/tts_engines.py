@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 
 from core.action_runner import generate_tts as runner_generate_tts
 from core.ws_manager import ws_manager
+from engine.helpers import get_temp_dir
 from engine.video.encoder import probe_duration
+from service.setting import load_transcript_settings
 from service.vieneu_tts import cancel_tts_op, generate_tts_batch_sync, list_preset_voices
 
 logger = logging.getLogger("router_tts_engines")
@@ -153,7 +155,7 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
     if use_vieneu:
         target_voice_id = voice_id or "vieneu:Ngọc Huyền"
         if not dest_path:
-            dest_path = os.path.join(tempfile.gettempdir(), f"tts_vieneu_{uuid.uuid4().hex}.wav")
+            dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_vieneu_{uuid.uuid4().hex}.wav")
         res = await asyncio.to_thread(
             generate_tts_batch_sync,
             items=[{"id": "single_0", "text": text, "voiceId": target_voice_id, "destPath": dest_path, "speed": speed}],
@@ -178,7 +180,7 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
 
     clean_voice_id = normalize_capcut_voice_id(voice_id)
     if not dest_path:
-        dest_path = os.path.join(tempfile.gettempdir(), f"tts_{uuid.uuid4().hex}.mp3")
+        dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_{uuid.uuid4().hex}.mp3")
     try:
         res = await runner_generate_tts(text=text, voice_id=clean_voice_id, dest_path=dest_path, speed=speed, op_id=op_id)
         out_path = res.get("outputPath") or dest_path

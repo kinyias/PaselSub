@@ -23,7 +23,7 @@ from engine.actions import (
     translate_segments,
     verify_dubbing_fit_action,
 )
-from engine.helpers import cleanup_stale_temps
+from engine.helpers import cleanup_stale_temps, get_temp_dir
 from engine.video.exporter import ExportPolicyError
 
 _log = logging.getLogger("action_runner")
@@ -151,7 +151,7 @@ async def run_action(
     loop = asyncio.get_running_loop()
 
     try:
-        removed = cleanup_stale_temps()
+        removed = cleanup_stale_temps(get_temp_dir(merged_settings))
         if removed > 0:
             _log.info("[Cleanup] Removed %d stale temp files (>24h).", removed)
     except Exception:

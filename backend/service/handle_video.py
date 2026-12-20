@@ -387,9 +387,11 @@ async def execute_dubbing_pipeline_for_stream_copy(
     from service.setting import load_transcript_settings
     from service.vieneu_tts import generate_tts_batch_sync, normalize_voice_id
 
+    from engine.helpers import get_temp_dir
+
     settings = load_transcript_settings()
     ffmpeg_bin = settings.get("ffmpegPath") or "ffmpeg"
-    work_dir = temp_dir or tempfile.mkdtemp(prefix=f"pipeline_{op_id}_")
+    work_dir = temp_dir or tempfile.mkdtemp(prefix=f"pipeline_{op_id}_", dir=get_temp_dir(settings))
     tts_dir = os.path.join(work_dir, "tts")
     os.makedirs(tts_dir, exist_ok=True)
 

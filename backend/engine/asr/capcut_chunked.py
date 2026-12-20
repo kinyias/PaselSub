@@ -90,6 +90,7 @@ def transcribe_capcut_chunked(
     tdid: str | None = None,
     on_status: Callable[[str], None] | None = None,
     on_progress: Callable[[dict[str, int]], None] | None = None,
+    temp_dir: str | None = None,
 ) -> list[dict[str, Any]]:
     duration = probe_duration(ffmpeg_path, audio_path)
     windows = plan_chunk_windows(
@@ -109,7 +110,8 @@ def transcribe_capcut_chunked(
     if on_status:
         on_status(f"[CapCut ASR] Long audio ({(duration or 0) / 60:.1f} min) → {len(windows)} chunks")
 
-    tmp_dir = tempfile.gettempdir()
+    tmp_dir = temp_dir or tempfile.gettempdir()
+    os.makedirs(tmp_dir, exist_ok=True)
     chunk_results: list[list[dict[str, Any]]] = []
     missing: list[dict[str, Any]] = []
     if on_progress:
@@ -175,6 +177,7 @@ def transcribe_capcut_intl_chunked(
     source_lang: str | None = "auto",
     on_status: Callable[[str], None] | None = None,
     on_progress: Callable[[dict[str, int]], None] | None = None,
+    temp_dir: str | None = None,
 ) -> list[dict[str, Any]]:
     from .capcut_intl import CapCutIntlASR
 
@@ -196,7 +199,8 @@ def transcribe_capcut_intl_chunked(
     if on_status:
         on_status(f"[CapCut Intl ASR] Long audio ({(duration or 0) / 60:.1f} min) → {len(windows)} chunks")
 
-    tmp_dir = tempfile.gettempdir()
+    tmp_dir = temp_dir or tempfile.gettempdir()
+    os.makedirs(tmp_dir, exist_ok=True)
     chunk_results: list[list[dict[str, Any]]] = []
     missing: list[dict[str, Any]] = []
     if on_progress:

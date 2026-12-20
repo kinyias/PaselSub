@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.ws_manager import ws_manager
+from engine.helpers import get_temp_dir
 from service.setting import load_transcript_settings
 
 logger = logging.getLogger("service_vieneu")
@@ -112,7 +113,7 @@ def cleanup_tts_op(op_id: Optional[str]) -> None:
 def _adjust_audio_speed(input_path: str, speed: float, ffmpeg_path: str = "ffmpeg") -> bool:
     if abs(speed - 1.0) < 0.01 or speed <= 0:
         return True
-    temp_fd, temp_output = tempfile.mkstemp(suffix=".wav")
+    temp_fd, temp_output = tempfile.mkstemp(suffix=".wav", dir=get_temp_dir(load_transcript_settings()))
     os.close(temp_fd)
     try:
         if speed > 2.0:
@@ -201,7 +202,7 @@ def generate_tts_batch_sync(
 
                 for idx_in_chunk, (orig_idx, it) in enumerate(zip(chunk_indices, chunk_items)):
                     item_id = str(it.get("id") or f"item_{orig_idx}")
-                    dest_path = it.get("destPath") or it.get("outputPath") or os.path.join(tempfile.gettempdir(), f"tts_{item_id}.wav")
+                    dest_path = it.get("destPath") or it.get("outputPath") or os.path.join(get_temp_dir(settings), f"tts_{item_id}.wav")
                     norm_path = os.path.normpath(dest_path)
                     os.makedirs(os.path.dirname(os.path.abspath(norm_path)), exist_ok=True)
                     audio_arr = audios[idx_in_chunk] if idx_in_chunk < len(audios) else None

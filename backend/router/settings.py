@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
+from engine.helpers import clear_temp_files, get_temp_storage_info
 from service.setting import (
     get_setting,
     load_transcript_settings,
@@ -51,6 +52,24 @@ async def update_settings_endpoint(payload: Dict[str, Any] = Body(...)):
         return update_transcript_settings(settings=settings_data)
     except Exception as exc:
         logger.error("Failed to update settings: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/temp-info", summary="Lấy thông tin thư mục temp audio chunks")
+async def get_temp_info_endpoint():
+    try:
+        return get_temp_storage_info(load_transcript_settings())
+    except Exception as exc:
+        logger.error("Failed to read temp info: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/clear-temp", summary="Dọn dẹp file tạm audio chunks")
+async def clear_temp_endpoint():
+    try:
+        return clear_temp_files(load_transcript_settings())
+    except Exception as exc:
+        logger.error("Failed to clear temp dir: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))
 
 

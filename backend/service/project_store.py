@@ -1,4 +1,4 @@
-"""Per-video project storage helpers — data-dir naming, legacy migration, cache & SRT."""
+"""Per-video project storage helpers — configurable root, data-dir naming, cache & SRT."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from core.storage import load_json_resilient, save_json_atomic
+from service.setting import load_transcript_settings
 
 DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -24,8 +25,19 @@ def _real_path(path: str) -> str:
         return path
 
 
-def projects_root() -> str:
-    return os.path.join(DATA_DIR, "projects")
+def projects_root(settings: Optional[Dict[str, Any]] = None) -> str:
+    """Return configured `projectsDir` from settings (falling back to `<PaselSub>/projects`)."""
+    cfg = settings if isinstance(settings, dict) else load_transcript_settings()
+    raw = str((cfg or {}).get("projectsDir") or "").strip()
+    if raw:
+        candidate = os.path.abspath(os.path.expanduser(raw))
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            return candidate
+        except OSError:
+            pass
+    os.makedirs(DATA_DIR, exist_ok=True)
+    return DATA_DIR
 
 
 def get_video_data_dir(video_path: str) -> str:
@@ -34,48 +46,7 @@ def get_video_data_dir(video_path: str) -> str:
     clean_name = re.sub(r"[^a-zA-Z0-9_-]", "_", name)
     path_hash = hashlib.md5(video_path.encode("utf-8")).hexdigest()[:8]
     folder_name = f"{clean_name}_{path_hash}"
-
-    new_dir = os.path.join(projects_root(), folder_name)
-    old_dir = os.path.join(DATA_DIR, folder_name)
-    if os.path.isdir(old_dir) and not os.path.exists(new_dir):
-        _move_project_dir_into_subdir(old_dir, new_dir)
-    return new_dir
-
-
-def _move_project_dir_into_subdir(old_dir: str, new_dir: str) -> None:
-    os.makedirs(os.path.dirname(new_dir), exist_ok=True)
-    try:
-        os.rename(old_dir, new_dir)
-    except Exception:
-        try:
-            shutil.move(old_dir, new_dir)
-        except Exception:
-            return
-    project_file = os.path.join(new_dir, "project.json")
-    data, _ = load_json_resilient(project_file)
-    canon_video = data.get("videoPath") if isinstance(data, dict) else None
-    _rewrite_project_prefixes(new_dir, old_dir, canon_video)
-
-
-def migrate_projects_into_subdir() -> int:
-    root = projects_root()
-    os.makedirs(root, exist_ok=True)
-    moved = 0
-    try:
-        entries = os.listdir(DATA_DIR)
-    except Exception:
-        return 0
-    for name in entries:
-        if name == "projects":
-            continue
-        if PROJECT_DIR_RE.match(name):
-            old_dir = os.path.join(DATA_DIR, name)
-            if os.path.isdir(old_dir):
-                new_dir = os.path.join(root, name)
-                if not os.path.exists(new_dir):
-                    _move_project_dir_into_subdir(old_dir, new_dir)
-                    moved += 1
-    return moved
+    return os.path.join(projects_root(), folder_name)
 
 
 def _rewrite_project_prefixes(
@@ -193,8 +164,6 @@ __all__ = [
     "_real_path",
     "projects_root",
     "get_video_data_dir",
-    "_move_project_dir_into_subdir",
-    "migrate_projects_into_subdir",
     "_rewrite_project_prefixes",
     "_migrate_legacy_video_data_dir",
     "get_translate_cache_file",

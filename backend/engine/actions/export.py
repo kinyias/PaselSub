@@ -21,6 +21,7 @@ from ..helpers import (
     compute_project_duration,
     dubbing_plan_for_segments,
     emit_event,
+    get_temp_dir,
     log_message,
     resolve_export_options,
     resolve_timing_plan_total,
@@ -370,6 +371,7 @@ def export_video(
             fit_mode=opts["fitMode"],
             ffmpeg_bin=ffmpeg_bin,
             log_fn=send_log,
+            temp_dir=get_temp_dir(settings),
         )
         probed_mix = probe_duration(premixed_path, ffprobe_bin) if premixed_path else math.nan
         mix_dur = (
@@ -423,7 +425,7 @@ def export_video(
             if s and str(subtitle_text_of_seg(s)).strip()
         ]
         if ass_segs:
-            ass_path = os.path.join(tempfile.gettempdir(), f"ag_subs_{unique_temp_token()}.ass")
+            ass_path = os.path.join(get_temp_dir(settings), f"ag_subs_{unique_temp_token()}.ass")
             try:
                 generate_ass_file(ass_segs, out_w, out_h, ass_path, fonts_dir=data.get("fontsDir") or None)
             except Exception:
@@ -503,7 +505,7 @@ def export_video(
     if graph.get("audioFilterComplex"):
         filter_complex += "; " + graph["audioFilterComplex"]
 
-    filter_script_path = os.path.join(tempfile.gettempdir(), f"ag_filter_{unique_temp_token()}.txt")
+    filter_script_path = os.path.join(get_temp_dir(settings), f"ag_filter_{unique_temp_token()}.txt")
     all_temps = [filter_script_path, premixed_path, ass_path]
     try:
         with open(filter_script_path, "w", encoding="utf-8") as f:

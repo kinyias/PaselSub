@@ -29,10 +29,107 @@ from .video.exporter import ExportPolicyError
 
 ONE_FRAME_TOLERANCE: float = 1.0 / 24.0
 INLINE_TTS_THRESHOLD: int = 40
-_TEMP_PREFIXES = ("ag_filter_", "ag_subs_", "ag_tts_premixed_", "denoised_", "ag_ttsmix_")
+_TEMP_PREFIXES = (
+    "ag_filter_",
+    "ag_subs_",
+    "ag_tts_premixed_",
+    "denoised_",
+    "ag_ttsmix_",
+    "capcut_chunk_",
+    "capcut_intl_chunk_",
+    "dubbing_tts_",
+    "pipeline_",
+)
 _TEMP_MAX_AGE_SEC = 86_400.0
 _SUGGESTED_ACTIONS = ["shorten_text", "split_segment", "widen_cue", "regenerate_tts"]
 _tmp_seq = 0
+
+
+def get_temp_dir(settings: dict[str, Any] | None = None) -> str:
+    """Resolve configurable temp directory for audio chunks & export scratch files."""
+    raw = ""
+    if isinstance(settings, dict):
+        raw = str(settings.get("tempAudioDir") or "").strip()
+    if raw:
+        expanded = os.path.abspath(os.path.expanduser(raw))
+        try:
+            os.makedirs(expanded, exist_ok=True)
+            return expanded
+        except OSError:
+            pass
+    return tempfile.gettempdir()
+
+
+def get_temp_storage_info(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return resolved temp dir path, whether custom, file count, and total size in bytes."""
+    raw = str((settings or {}).get("tempAudioDir") or "").strip() if isinstance(settings, dict) else ""
+    tmp_dir = get_temp_dir(settings)
+    is_custom = bool(raw) and os.path.normcase(os.path.abspath(os.path.expanduser(raw))) == os.path.normcase(tmp_dir)
+    total_bytes = 0
+    file_count = 0
+    try:
+        for entry in os.scandir(tmp_dir):
+            if not is_custom and not entry.name.startswith(_TEMP_PREFIXES):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    for root, _dirs, files in os.walk(entry.path):
+                        for fn in files:
+                            fp = os.path.join(root, fn)
+                            try:
+                                total_bytes += os.path.getsize(fp)
+                                file_count += 1
+                            except OSError:
+                                pass
+                else:
+                    total_bytes += entry.stat().st_size
+                    file_count += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return {
+        "tempDir": tmp_dir,
+        "configuredDir": raw,
+        "isCustom": is_custom,
+        "fileCount": file_count,
+        "sizeBytes": total_bytes,
+    }
+
+
+def clear_temp_files(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Remove temp audio chunks/scratch files (scoped by prefixes when using OS temp)."""
+    raw = str((settings or {}).get("tempAudioDir") or "").strip() if isinstance(settings, dict) else ""
+    tmp_dir = get_temp_dir(settings)
+    is_custom = bool(raw) and os.path.normcase(os.path.abspath(os.path.expanduser(raw))) == os.path.normcase(tmp_dir)
+    removed = 0
+    freed_bytes = 0
+    try:
+        entries = list(os.scandir(tmp_dir))
+    except OSError:
+        return {"removed": 0, "freedBytes": 0, "tempDir": tmp_dir}
+    for entry in entries:
+        if not is_custom and not entry.name.startswith(_TEMP_PREFIXES):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                for root, _dirs, files in os.walk(entry.path):
+                    for fn in files:
+                        try:
+                            freed_bytes += os.path.getsize(os.path.join(root, fn))
+                        except OSError:
+                            pass
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                try:
+                    freed_bytes += entry.stat().st_size
+                except OSError:
+                    pass
+                os.unlink(entry.path)
+            removed += 1
+        except OSError:
+            pass
+    return {"removed": removed, "freedBytes": freed_bytes, "tempDir": tmp_dir}
 
 
 def unique_temp_token() -> str:
@@ -42,8 +139,8 @@ def unique_temp_token() -> str:
     return f"p{os.getpid()}_{int(time.time() * 1000)}_{_tmp_seq}_{rand}"
 
 
-def cleanup_stale_temps() -> int:
-    tmp_dir = tempfile.gettempdir()
+def cleanup_stale_temps(temp_dir: str | None = None) -> int:
+    tmp_dir = temp_dir or tempfile.gettempdir()
     cutoff = time.time() - _TEMP_MAX_AGE_SEC
     removed = 0
     try:
@@ -363,12 +460,15 @@ __all__ = [
     "build_timing_infeasible_details",
     "build_video_encoder_args",
     "cleanup_stale_temps",
+    "clear_temp_files",
     "compute_predicted_output_duration",
     "compute_project_duration",
     "dubbing_plan_for_segments",
     "emit_event",
     "generate_ass",
     "generate_ass_file",
+    "get_temp_dir",
+    "get_temp_storage_info",
     "is_ffmpeg_resource_exhaustion",
     "log_message",
     "resolve_export_options",

@@ -4,6 +4,7 @@ import type {
   BatchVideoStatus,
   MediaInfo,
   Segment,
+  TempStorageInfo,
   TimingPlan,
   VoiceItem,
 } from './types';
@@ -81,6 +82,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ set, unset }),
     }),
+  getTempInfo: () => reqJson<TempStorageInfo>('/api/transcript/settings/temp-info'),
+  clearTemp: () =>
+    postJson<{ removed: number; freedBytes: number; tempDir: string }>(
+      '/api/transcript/settings/clear-temp',
+      {},
+    ),
 
   // Native dialogs (work in PyWebView & desktop local server)
   openVideoDialog: (multiple = false) =>

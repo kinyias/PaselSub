@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
 import { api } from '../api';
-import type { AppSettings } from '../types';
+import type { AppSettings, TempStorageInfo } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -11,6 +11,14 @@ interface SettingsModalProps {
 }
 
 type SettingsTab = 'performance' | 'apikeys' | 'general';
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 const API_KEY_FIELDS: Array<{ key: keyof AppSettings; label: string; placeholder?: string }> = [
   { key: 'customApiEndpoint', label: 'Custom API Endpoint', placeholder: 'https://your-provider.com/v1' },
@@ -38,11 +46,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draft, setDraft] = useState<AppSettings>({});
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
+  const [tempInfo, setTempInfo] = useState<TempStorageInfo | null>(null);
+  const [clearingTemp, setClearingTemp] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setDraft({
       ffmpegPath: settings.ffmpegPath || 'ffmpeg',
+      projectsDir: settings.projectsDir || '',
+      tempAudioDir: settings.tempAudioDir || '',
       capcutTdid: settings.capcutTdid || '',
       customApiEndpoint: settings.customApiEndpoint || '',
       customApiKey: settings.customApiKey || '',
@@ -66,9 +78,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         },
       },
     });
+    api.getTempInfo().then(setTempInfo).catch(() => setTempInfo(null));
   }, [open, settings]);
 
   if (!open) return null;
+
+  const pickFolderFor = async (field: 'projectsDir' | 'tempAudioDir') => {
+    try {
+      const res = await api.openFolderDialog();
+      if (res.dirPath) {
+        setDraft((p) => ({ ...p, [field]: res.dirPath || '' }));
+      }
+    } catch {
+      message.error('Không mở được hộp thoại chọn thư mục.');
+    }
+  };
+
+  const handleClearTemp = async () => {
+    setClearingTemp(true);
+    try {
+      const res = await api.clearTemp();
+      message.success(`Đã dọn ${res.removed} mục (${formatBytes(res.freedBytes)}).`);
+      api.getTempInfo().then(setTempInfo).catch(() => {});
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Dọn dẹp thư mục tạm thất bại');
+    } finally {
+      setClearingTemp(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -277,6 +314,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'general' && (
             <section className="app-settings-pane">
+              <div className="settings-field">
+                <label>Thư mục lưu Project (phụ đề, TTS clips &amp; batch_session.json)</label>
+                <div className="settings-path-row">
+                  <input
+                    type="text"
+                    className="studio-input"
+                    style={{ fontFamily: 'var(--mono)', flex: 1 }}
+                    placeholder="Mặc định: PaselSub/projects"
+                    value={String(draft.projectsDir || '')}
+                    onChange={(e) => setDraft((p) => ({ ...p, projectsDir: e.target.value }))}
+                  />
+                  <button type="button" className="btn-sec" onClick={() => pickFolderFor('projectsDir')}>
+                    Chọn thư mục
+                  </button>
+                </div>
+                <span className="settings-hint">Để trống để dùng thư mục mặc định trong ứng dụng.</span>
+              </div>
+
+              <div className="settings-field">
+                <label>Thư mục Temp (Audio Chunks, file trộn tạm)</label>
+                <div className="settings-path-row">
+                  <input
+                    type="text"
+                    className="studio-input"
+                    style={{ fontFamily: 'var(--mono)', flex: 1 }}
+                    placeholder="Mặc định: thư mục TEMP của hệ thống"
+                    value={String(draft.tempAudioDir || '')}
+                    onChange={(e) => setDraft((p) => ({ ...p, tempAudioDir: e.target.value }))}
+                  />
+                  <button type="button" className="btn-sec" onClick={() => pickFolderFor('tempAudioDir')}>
+                    Chọn thư mục
+                  </button>
+                </div>
+                <div className="settings-temp-bar">
+                  <span
+                    style={{
+                      fontFamily: 'var(--mono)',
+                      fontSize: 11.5,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={tempInfo?.tempDir}
+                  >
+                    {tempInfo
+                      ? `${tempInfo.fileCount} mục · ${formatBytes(tempInfo.sizeBytes)}`
+                      : 'Đang kiểm tra dung lượng...'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-sec"
+                    style={{ height: 26, fontSize: 11.5, flexShrink: 0 }}
+                    disabled={clearingTemp}
+                    onClick={handleClearTemp}
+                  >
+                    {clearingTemp ? 'Đang dọn…' : 'Dọn dẹp file tạm'}
+                  </button>
+                </div>
+              </div>
+
               <div className="settings-field">
                 <label>Đường dẫn FFmpeg binary</label>
                 <input

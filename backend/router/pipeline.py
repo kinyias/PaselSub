@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from core.action_runner import ActionCancelledError, ActionError, cancel_action, run_action
 from core.ws_manager import ws_manager
+from engine.helpers import get_temp_dir
 from router.export import (
     FRONTEND_DIR,
     _EXPORT_ERROR_STATUS,
@@ -162,7 +163,7 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         output_file_path = str(Path(norm_video_path).parent / f"{Path(norm_video_path).stem}_dubbed_{uuid.uuid4().hex[:6]}.mp4")
 
     os.makedirs(os.path.dirname(output_file_path), exist_ok=True)
-    tts_dir = req.get("ttsDir") or os.path.join(tempfile.gettempdir(), f"dubbing_tts_{op_id}")
+    tts_dir = req.get("ttsDir") or os.path.join(get_temp_dir(settings), f"dubbing_tts_{op_id}")
     os.makedirs(tts_dir, exist_ok=True)
 
     meta = probe_media_file(norm_video_path, ffmpeg_bin)

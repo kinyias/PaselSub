@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 
 from core.storage import load_json_resilient, save_json_atomic
 from service.media_service import get_ffmpeg_path, probe_media_file
-from service.project_store import DATA_DIR, get_video_data_dir
+from service.project_store import get_video_data_dir, projects_root
 from service.setting import load_transcript_settings
 
 logger = logging.getLogger("router_batch")
@@ -31,12 +31,13 @@ def _canon_path(path: str) -> str:
 
 
 def _batch_session_path() -> str:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    return os.path.join(DATA_DIR, "batch_session.json")
+    root = projects_root()
+    os.makedirs(root, exist_ok=True)
+    return os.path.join(root, "batch_session.json")
 
 
 def _thumbs_dir() -> str:
-    path = os.path.join(DATA_DIR, ".thumbs")
+    path = os.path.join(projects_root(), ".thumbs")
     os.makedirs(path, exist_ok=True)
     return path
 

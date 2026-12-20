@@ -501,6 +501,7 @@ def premix_tts_clips(
     fit_mode: str,
     ffmpeg_bin: str,
     log_fn: Callable[[str], None] | None = None,
+    temp_dir: str | None = None,
 ) -> str | None:
     sr = 44100
     frame_bytes = 4
@@ -526,7 +527,9 @@ def premix_tts_clips(
     if not clips:
         return None
     clips.sort(key=lambda c: c["startSec"])
-    tmp_dir = tempfile.mkdtemp(prefix="ag_ttsmix_")
+    base_tmp = temp_dir or tempfile.gettempdir()
+    os.makedirs(base_tmp, exist_ok=True)
+    tmp_dir = tempfile.mkdtemp(prefix="ag_ttsmix_", dir=base_tmp)
     try:
         single_thr = ["-threads", "1", "-filter_complex_threads", "1"]
 
@@ -663,7 +666,7 @@ def premix_tts_clips(
         concat_file = os.path.join(tmp_dir, "concat.txt")
         with open(concat_file, "w", encoding="utf-8") as f:
             f.write("\n".join(concat_lines))
-        out_flac = os.path.join(tempfile.gettempdir(), f"ag_tts_premixed_{_unique_id()}.flac")
+        out_flac = os.path.join(base_tmp, f"ag_tts_premixed_{_unique_id()}.flac")
         if log_fn:
             log_fn(f"[Export] Building combined TTS track ({len(clips)} clips over {total_sec / 60:.1f} min)...")
         _exec_capture(

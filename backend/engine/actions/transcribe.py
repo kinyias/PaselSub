@@ -13,7 +13,7 @@ from ..asr.capcut import is_on_cooldown
 from ..asr.capcut_chunked import transcribe_capcut_chunked, transcribe_capcut_intl_chunked
 from ..asr.groq import GroqSTT
 from ..asr.selector import choose_asr_engines
-from ..helpers import emit_event, log_message, unique_temp_token
+from ..helpers import emit_event, get_temp_dir, log_message, unique_temp_token
 
 
 def transcribe_video(
@@ -32,7 +32,8 @@ def transcribe_video(
     if not video_path or not os.path.isfile(str(video_path)):
         raise RuntimeError(f"Không tìm thấy file video: {video_path}")
 
-    denoised_path = os.path.join(tempfile.gettempdir(), f"denoised_{unique_temp_token()}.mp3")
+    temp_dir = get_temp_dir(settings)
+    denoised_path = os.path.join(temp_dir, f"denoised_{unique_temp_token()}.mp3")
     send_log = log_fn or log_message
     send_event = event_fn or emit_event
 
@@ -125,6 +126,7 @@ def transcribe_video(
                                 "total": info.get("total"),
                             },
                         ),
+                        temp_dir=temp_dir,
                     )
                     if not segments:
                         engine_errors.append("CapCut: không phát hiện lời nói")
@@ -152,6 +154,7 @@ def transcribe_video(
                             "total": info.get("total"),
                         },
                     ),
+                    temp_dir=temp_dir,
                 )
                 if not segments:
                     engine_errors.append("CapCut Quốc tế: không phát hiện lời nói")

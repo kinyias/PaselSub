@@ -1,5 +1,13 @@
 export type ViewMode = 'transcript' | 'voices' | 'generate';
 
+export interface TempStorageInfo {
+  tempDir: string;
+  configuredDir: string;
+  isCustom: boolean;
+  fileCount: number;
+  sizeBytes: number;
+}
+
 export interface Segment {
   id: string;
   startTime: number;
@@ -85,6 +93,8 @@ export interface TimingPlan {
 
 export interface AppSettings {
   ffmpegPath?: string;
+  projectsDir?: string;
+  tempAudioDir?: string;
   geminiApiKey?: string;
   openaiApiKey?: string;
   chatgptModel?: string;
