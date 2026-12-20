@@ -90,7 +90,30 @@ def detect_nvidia_gpu() -> Dict[str, Any]:
     return info
 
 
+def _find_bundled_uv() -> Optional[str]:
+    candidates: List[str] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        candidates.append(os.path.join(exe_dir, "tools", "uv.exe"))
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(os.path.join(meipass, "tools", "uv.exe"))
+    # Dev mode: PaselSub/tools/uv.exe
+    service_dir = os.path.dirname(os.path.abspath(__file__))
+    paselsub_dir = os.path.dirname(os.path.dirname(service_dir))
+    candidates.append(os.path.join(paselsub_dir, "tools", "uv.exe"))
+
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def _find_installer_tool() -> Dict[str, Optional[str]]:
+    bundled_uv = _find_bundled_uv()
+    if bundled_uv:
+        return {"tool": "uv", "path": bundled_uv}
+
     uv = shutil.which("uv")
     if uv:
         return {"tool": "uv", "path": uv}

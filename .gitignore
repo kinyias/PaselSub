@@ -30,6 +30,8 @@ Thumbs.db
 # Build / PyInstaller
 build/
 dist/
+installer/
+tools/*.exe
 *.spec
 *.exe
 
