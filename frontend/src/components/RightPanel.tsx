@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
-import type { Segment } from '../types';
+import type { OverlayItem, Segment } from '../types';
 import { fmtTime } from '../utils';
 import { FontPickerModal } from './FontPickerModal';
+import { OverlayInspector } from './OverlayInspector';
 
 interface RightPanelProps {
   segments: Segment[];
@@ -23,6 +24,16 @@ interface RightPanelProps {
   onGenerateMissingTts?: () => void;
   onImportSubtitlesFile?: (file: File) => void;
   onOpenShortcuts?: () => void;
+  // Overlays
+  overlays?: OverlayItem[];
+  videoDuration?: number;
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
+  onMoveOverlayLayer?: (id: string, direction: 'up' | 'down') => void;
+  onDeleteOverlay?: (id: string) => void;
+  onDuplicateOverlay?: (id: string) => void;
+  onChangeOverlayImage?: (id: string) => void;
 }
 
 type FilterKey = 'all' | 'untranslated' | 'attention' | 'missing-audio';
@@ -44,6 +55,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onGenerateMissingTts,
   onImportSubtitlesFile,
   onOpenShortcuts,
+  overlays = [],
+  videoDuration = 0,
+  selectedOverlayId = null,
+  onSelectOverlay,
+  onUpdateOverlay,
+  onMoveOverlayLayer,
+  onDeleteOverlay,
+  onDuplicateOverlay,
+  onChangeOverlayImage,
 }) => {
   const subtitleFonts = useSubtitleFonts();
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
@@ -60,6 +80,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    if (selectedOverlayId) {
+      setTab('props');
+    }
+  }, [selectedOverlayId]);
+
+  const selectedOverlay = useMemo(
+    () => overlays.find((o) => o.id === selectedOverlayId) || null,
+    [overlays, selectedOverlayId],
+  );
 
   const activePlaybackId = useMemo(() => {
     const hit = segments.find((s) => currentTime >= s.startTime && currentTime <= s.endTime);
@@ -634,12 +665,48 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       ) : (
         /* ═══ Tab 2: Properties Inspector (1:1 with reference #right-tab-props) ═══ */
         <div id="right-tab-props" className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {selectedOverlay || (overlays.length > 0 && !selectedSeg) ? (
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12 }}>
+              <OverlayInspector
+                overlays={overlays}
+                selectedOverlay={selectedOverlay}
+                videoDuration={videoDuration}
+                onSelectOverlay={(id) => onSelectOverlay?.(id)}
+                onUpdateOverlay={(id, patch) => onUpdateOverlay?.(id, patch)}
+                onMoveOverlayLayer={onMoveOverlayLayer}
+                onDeleteOverlay={(id) => onDeleteOverlay?.(id)}
+                onDuplicateOverlay={(id) => onDuplicateOverlay?.(id)}
+                onChangeImage={onChangeOverlayImage}
+                onSeek={onSeek}
+              />
+            </div>
+          ) : (
+          <>
           <div className="props-subtab-bar">
             <div className="props-selection-header">
               <span className="props-section-title">Thuộc tính</span>
-              <span id="prop-type-badge" className="prop-type-badge">
-                {selectedSeg ? 'Phụ đề' : 'Trống'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {overlays.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectOverlay?.(overlays[0].id)}
+                    style={{
+                      background: 'transparent',
+                      border: '1px solid var(--border-2)',
+                      borderRadius: 5,
+                      color: 'var(--accent)',
+                      fontSize: 10.5,
+                      padding: '2px 6px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Lớp phủ ({overlays.length})
+                  </button>
+                )}
+                <span id="prop-type-badge" className="prop-type-badge">
+                  {selectedSeg ? 'Phụ đề' : 'Trống'}
+                </span>
+              </div>
             </div>
             <div className="props-mode-tabs">
               <button
@@ -1191,6 +1258,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
       )}
       <FontPickerModal

@@ -2,8 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
 import { getActiveSubtitlePage } from '../utils';
-import type { AspectRatioOption, BatchQueueItem, MediaInfo, Segment, TaskProgressState } from '../types';
+import type {
+  AspectRatioOption,
+  BatchQueueItem,
+  BlurStyle,
+  MediaInfo,
+  OverlayItem,
+  Segment,
+  TaskProgressState,
+} from '../types';
 import { baseName } from '../utils';
+import { BlurOverlayPreview } from './BlurOverlayPreview';
 
 interface PreviewCanvasProps {
   videoPath: string;
@@ -24,6 +33,12 @@ interface PreviewCanvasProps {
   onImportVideo: () => void;
   onAddSegmentAtCurrent: () => void;
   onUpdateSubtitlePosition?: (subX: number, subY: number) => void;
+  overlays?: OverlayItem[];
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  onAddOverlay?: (type: 'text' | 'rect' | 'blur', blurStyle?: BlurStyle) => void;
+  onAddImageOverlay?: () => void;
+  onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
   taskProgress?: TaskProgressState | null;
   onDismissTaskProgress?: () => void;
   seekRequest: { time: number; seq: number } | null;
@@ -64,6 +79,12 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onImportVideo,
   onAddSegmentAtCurrent,
   onUpdateSubtitlePosition,
+  overlays = [],
+  selectedOverlayId = null,
+  onSelectOverlay,
+  onAddOverlay,
+  onAddImageOverlay,
+  onUpdateOverlay,
   taskProgress,
   onDismissTaskProgress,
   seekRequest,
@@ -105,7 +126,108 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const [zoom, setZoom] = useState(1);
   const [tool, setTool] = useState<'select' | 'hand'>('select');
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [blurMenuOpen, setBlurMenuOpen] = useState(false);
+  const blurMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const ovDragRef = useRef<{
+    id: string;
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+    frameW: number;
+    frameH: number;
+  } | null>(null);
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+
+  useEffect(() => {
+    if (!blurMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (blurMenuWrapRef.current && !blurMenuWrapRef.current.contains(e.target as Node)) {
+        setBlurMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [blurMenuOpen]);
+
+  const activeOverlays = useMemo(() => {
+    return [...overlays]
+      .filter(
+        (ov) =>
+          ov &&
+          ov.visible !== false &&
+          currentTime >= (ov.startTime ?? 0) &&
+          currentTime <= (ov.endTime ?? 99999),
+      )
+      .sort((a, b) => (a.layer || 1) - (b.layer || 1));
+  }, [overlays, currentTime]);
+
+  const beginOverlayDrag = (
+    e: React.PointerEvent,
+    ov: OverlayItem,
+    mode: 'move' | 'resize',
+  ) => {
+    if (tool === 'hand' || !onUpdateOverlay) return;
+    e.stopPropagation();
+    const frame = previewFrameRef.current;
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    onSelectOverlay?.(ov.id);
+    ovDragRef.current = {
+      id: ov.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: ov.x,
+      origY: ov.y,
+      origW: ov.width,
+      origH: ov.height,
+      frameW: rect.width,
+      frameH: rect.height,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const moveOverlayDrag = (e: React.PointerEvent) => {
+    const d = ovDragRef.current;
+    if (!d || !onUpdateOverlay) return;
+    e.stopPropagation();
+    const dxPct = ((e.clientX - d.startX) / d.frameW) * 100;
+    const dyPct = ((e.clientY - d.startY) / d.frameH) * 100;
+    if (d.mode === 'move') {
+      let nx = Math.max(0, Math.min(100 - d.origW, d.origX + dxPct));
+      let ny = Math.max(0, Math.min(100 - d.origH, d.origY + dyPct));
+      const snapPct = SNAP_THRESHOLD * 100;
+      const centerX = nx + d.origW / 2;
+      const centerY = ny + d.origH / 2;
+      const snapV = Math.abs(centerX - 50) < snapPct;
+      const snapH = Math.abs(centerY - 50) < snapPct;
+      if (snapV) nx = 50 - d.origW / 2;
+      if (snapH) ny = 50 - d.origH / 2;
+      setSnapGuides({ v: snapV, h: snapH });
+      onUpdateOverlay(d.id, { x: Number(nx.toFixed(2)), y: Number(ny.toFixed(2)) });
+    } else {
+      const nw = Math.max(3, Math.min(100 - d.origX, Number((d.origW + dxPct).toFixed(2))));
+      const nh = Math.max(3, Math.min(100 - d.origY, Number((d.origH + dyPct).toFixed(2))));
+      setSnapGuides({ v: false, h: false });
+      onUpdateOverlay(d.id, { width: nw, height: nh });
+    }
+  };
+
+  const endOverlayDrag = (e: React.PointerEvent) => {
+    if (!ovDragRef.current) return;
+    ovDragRef.current = null;
+    setSnapGuides({ v: false, h: false });
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
   const canvasAreaRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -703,12 +825,135 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             id="toolbar-text"
             type="button"
             className="canvas-tool-btn"
-            title="Thêm câu phụ đề tại playhead"
+            title="Thêm lớp chữ"
             disabled={!videoPath}
-            onClick={onAddSegmentAtCurrent}
+            onClick={() => (onAddOverlay ? onAddOverlay('text') : onAddSegmentAtCurrent())}
           >
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
               title
+            </span>
+          </button>
+
+          <div ref={blurMenuWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+            <button
+              id="toolbar-blur"
+              type="button"
+              className={`canvas-tool-btn${blurMenuOpen ? ' toolbar-active' : ''}`}
+              title="Thêm vùng làm mờ"
+              disabled={!videoPath}
+              onClick={() => setBlurMenuOpen((v) => !v)}
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+                blur_on
+              </span>
+            </button>
+            {blurMenuOpen && (
+              <div
+                id="blur-style-menu"
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 6px)',
+                  width: 214,
+                  background: 'rgba(18, 18, 17, 0.96)',
+                  border: '1px solid var(--border-2)',
+                  borderRadius: 10,
+                  padding: 6,
+                  boxShadow: 'var(--shadow-2)',
+                  backdropFilter: 'blur(12px)',
+                  zIndex: 50,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    { key: 'gaussian', icon: 'blur_on', title: 'Gaussian Blur', sub: 'Làm mờ mịn tự nhiên' },
+                    { key: 'pixelate', icon: 'grid_on', title: 'Pixelate / Mosaic', sub: 'Làm mờ ô vuông' },
+                    { key: 'blurStrip', icon: 'blur_linear', title: 'Blur Strip', sub: 'Gaussian + phủ tối' },
+                    { key: 'frostedGlass', icon: 'grain', title: 'Frosted Glass', sub: 'Kính mờ có nhiễu hạt' },
+                    { key: 'removeLogo', icon: 'auto_fix_high', title: 'Xóa Logo', sub: 'Delogo hòa nền' },
+                    { key: 'removeSubtitle', icon: 'subtitles_off', title: 'Xóa Phụ Đề', sub: 'Che vùng phụ đề gốc' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setBlurMenuOpen(false);
+                      onAddOverlay?.('blur', opt.key);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 9,
+                      width: '100%',
+                      padding: '7px 8px',
+                      borderRadius: 7,
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--ink)',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = 'var(--elev)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = 'transparent';
+                    }}
+                  >
+                    <span
+                      className="material-symbols-rounded"
+                      style={{
+                        fontSize: 17,
+                        color: 'var(--accent)',
+                        width: 26,
+                        height: 26,
+                        borderRadius: 6,
+                        background: 'var(--acc-dim)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {opt.icon}
+                    </span>
+                    <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, lineHeight: 1.2 }}>{opt.title}</span>
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.2 }}>{opt.sub}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            id="toolbar-rect"
+            type="button"
+            className="canvas-tool-btn"
+            title="Thêm khối màu / hình chữ nhật"
+            disabled={!videoPath}
+            onClick={() => onAddOverlay?.('rect')}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              crop_square
+            </span>
+          </button>
+
+          <button
+            id="toolbar-media"
+            type="button"
+            className="canvas-tool-btn"
+            title="Thêm ảnh lên video"
+            disabled={!videoPath}
+            onClick={() => onAddImageOverlay?.()}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              perm_media
             </span>
           </button>
         </div>
@@ -823,6 +1068,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 onClick={() => {
                   const v = videoRef.current;
                   if (!v || tool === 'hand') return;
+                  onSelectOverlay?.(null);
                   ensureAudioGraph();
                   applyVideoVolume(videoVolumeRef.current);
                   applyTtsVolume(ttsVolumeRef.current, muteTtsRef.current);
@@ -872,6 +1118,146 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   cursor: tool === 'hand' ? 'grab' : 'pointer',
                 }}
               />
+
+              {/* Live Draggable & Resizable Video Overlays (text, rect, image, blur) */}
+              {activeOverlays.map((ov) => {
+                const isSelected = ov.id === selectedOverlayId;
+                const op = Math.max(0, Math.min(1, ov.opacity ?? 1));
+                const frameH = stageSize.h > 0 ? stageSize.h : 480;
+                const scaledFont = Math.max(10, Math.round((ov.fontSize ?? 28) * (frameH / 720)));
+                const strokeEn = ov.strokeEnabled ?? false;
+                const strokePx = strokeEn ? Math.max(1, ((ov.strokeWidth ?? 15) / 100) * scaledFont * 0.25) : 0;
+                const bgEn = ov.bgEnabled ?? true;
+                const bgAlpha = Math.max(0, Math.min(1, ov.bgOpacity ?? 0.5));
+                const hexToRgba = (hex: string, a: number) => {
+                  const clean = (hex || '#000000').replace('#', '');
+                  const full =
+                    clean.length === 3
+                      ? clean
+                          .split('')
+                          .map((c) => c + c)
+                          .join('')
+                      : clean.padEnd(6, '0').slice(0, 6);
+                  const r = parseInt(full.slice(0, 2), 16) || 0;
+                  const g = parseInt(full.slice(2, 4), 16) || 0;
+                  const b = parseInt(full.slice(4, 6), 16) || 0;
+                  return `rgba(${r}, ${g}, ${b}, ${a})`;
+                };
+
+                const boxStyle: React.CSSProperties = {
+                  position: 'absolute',
+                  left: `${ov.x}%`,
+                  top: `${ov.y}%`,
+                  width: `${ov.width}%`,
+                  height: `${ov.height}%`,
+                  zIndex: 8 + (ov.layer || 1),
+                  cursor: tool === 'hand' ? 'grab' : 'move',
+                  boxSizing: 'border-box',
+                  outline: isSelected ? '1.5px solid var(--accent)' : '1px solid transparent',
+                  userSelect: 'none',
+                };
+
+                if (ov.type === 'rect') {
+                  boxStyle.background = hexToRgba(ov.color || '#10b981', op);
+                  if ((ov.borderWidth ?? 2) > 0) {
+                    boxStyle.border = `${ov.borderWidth ?? 2}px solid ${ov.borderColor || ov.color || '#10b981'}`;
+                  }
+                } else if (ov.type === 'blur') {
+                  if (!isSelected) {
+                    boxStyle.outline = '1px dashed rgba(226, 180, 81, 0.45)';
+                  }
+                } else if (ov.type === 'text') {
+                  boxStyle.display = 'flex';
+                  boxStyle.alignItems = 'center';
+                  boxStyle.justifyContent = 'center';
+                  boxStyle.textAlign = 'center';
+                  boxStyle.padding = '2px 6px';
+                  if (bgEn) {
+                    boxStyle.background = hexToRgba(ov.backgroundColor || '#000000', bgAlpha * op);
+                    boxStyle.borderRadius = '4px';
+                  }
+                } else if (ov.type === 'image') {
+                  boxStyle.opacity = op;
+                }
+
+                return (
+                  <div
+                    key={ov.id}
+                    style={boxStyle}
+                    onPointerDown={(e) => beginOverlayDrag(e, ov, 'move')}
+                    onPointerMove={moveOverlayDrag}
+                    onPointerUp={endOverlayDrag}
+                    onPointerCancel={endOverlayDrag}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectOverlay?.(ov.id);
+                    }}
+                  >
+                    {ov.type === 'blur' && (
+                      <BlurOverlayPreview
+                        videoRef={videoRef}
+                        overlay={ov}
+                        isPlaying={isPlaying}
+                        currentTime={currentTime}
+                        aspectRatio={aspectRatio}
+                      />
+                    )}
+                    {ov.type === 'text' && (
+                      <span
+                        style={{
+                          fontFamily: ov.fontFamily || 'Arial, sans-serif',
+                          fontSize: scaledFont,
+                          fontWeight: 600,
+                          color: hexToRgba(ov.fontColor || '#ffffff', op),
+                          lineHeight: 1.25,
+                          wordBreak: 'break-word',
+                          WebkitTextStroke:
+                            strokePx > 0 ? `${strokePx}px ${ov.strokeColor || '#000000'}` : undefined,
+                          paintOrder: 'stroke fill',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        {ov.text || 'Văn bản'}
+                      </span>
+                    )}
+                    {ov.type === 'image' && ov.src && (
+                      <img
+                        src={streamFileUrl(ov.src)}
+                        alt={ov.label || 'Overlay image'}
+                        draggable={false}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'fill',
+                          display: 'block',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    )}
+                    {isSelected && (
+                      <div
+                        title="Kéo để thay đổi kích thước"
+                        onPointerDown={(e) => beginOverlayDrag(e, ov, 'resize')}
+                        onPointerMove={moveOverlayDrag}
+                        onPointerUp={endOverlayDrag}
+                        onPointerCancel={endOverlayDrag}
+                        style={{
+                          position: 'absolute',
+                          right: -5,
+                          bottom: -5,
+                          width: 11,
+                          height: 11,
+                          borderRadius: 3,
+                          background: 'var(--accent)',
+                          border: '1.5px solid #121210',
+                          cursor: 'nwse-resize',
+                          zIndex: 30,
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })}
 
               {/* Center Snap Guide Lines (1:1 gold dashed #c6952b from reference) */}
               {snapGuides.v && (

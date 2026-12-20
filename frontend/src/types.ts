@@ -1,5 +1,55 @@
 export type ViewMode = 'transcript' | 'voices' | 'generate';
 
+export type OverlayType = 'text' | 'rect' | 'image' | 'blur';
+export type BlurStyle =
+  | 'gaussian'
+  | 'pixelate'
+  | 'blurStrip'
+  | 'frostedGlass'
+  | 'removeLogo'
+  | 'removeSubtitle';
+
+export interface OverlayItem {
+  id: string;
+  type: OverlayType;
+  label?: string;
+  layer?: number;
+  startTime: number;
+  endTime: number;
+  /** Normalized percentages (0..100) relative to video frame */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible?: boolean;
+  // Text
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontColor?: string;
+  opacity?: number;
+  bgEnabled?: boolean;
+  backgroundColor?: string;
+  bgOpacity?: number;
+  strokeEnabled?: boolean;
+  strokeColor?: string;
+  strokeWidth?: number;
+  // Rect / Shape
+  color?: string;
+  borderWidth?: number;
+  borderColor?: string;
+  // Image
+  src?: string;
+  // Blur
+  blurStyle?: BlurStyle;
+  blurOpacity?: number;
+  softness?: number;
+  pixelSize?: number;
+  stripDarkness?: number;
+  frostGrain?: number;
+  delogoBand?: number;
+}
+
 export interface TempStorageInfo {
   tempDir: string;
   configuredDir: string;

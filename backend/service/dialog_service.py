@@ -119,7 +119,7 @@ def open_folder_dialog() -> Optional[str]:
 
 
 def open_media_dialog() -> Optional[str]:
-    """Open native file picker for audio/video media files."""
+    """Open native file picker for image/audio/video media files."""
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -128,10 +128,12 @@ def open_media_dialog() -> Optional[str]:
         root.withdraw()
         root.attributes("-topmost", True)
         filetypes = [
-            ("Media Files", "*.mp4 *.mp3 *.wav *.m4a *.aac *.mkv *.avi *.mov *.webm *.wmv *.flv"),
+            ("Media & Image Files", "*.png *.jpg *.jpeg *.webp *.gif *.bmp *.mp4 *.mp3 *.wav *.m4a *.aac *.mkv *.avi *.mov *.webm *.wmv *.flv"),
+            ("Image Files", "*.png *.jpg *.jpeg *.webp *.gif *.bmp"),
+            ("Video & Audio Files", "*.mp4 *.mp3 *.wav *.m4a *.aac *.mkv *.avi *.mov *.webm *.wmv *.flv"),
             ("All Files", "*.*"),
         ]
-        res = filedialog.askopenfilename(title="Chọn Tệp Media", filetypes=filetypes)
+        res = filedialog.askopenfilename(title="Chọn Ảnh / Media", filetypes=filetypes)
         root.destroy()
         return res if res else None
     except Exception as exc:

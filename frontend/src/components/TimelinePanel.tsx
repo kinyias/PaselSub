@@ -4,6 +4,7 @@ import type {
   BatchQueueState,
   BatchVideoEntry,
   BatchVideoStatus,
+  OverlayItem,
   Segment,
 } from '../types';
 import { fmtTime } from '../utils';
@@ -34,6 +35,14 @@ interface TimelinePanelProps {
   onTrimRight: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  // Overlays
+  overlays?: OverlayItem[];
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  // Multi-select (marquee)
+  selectedSegmentIds?: string[];
+  selectedOverlayIds?: string[];
+  onMarqueeSelect?: (segmentIds: string[], overlayIds: string[]) => void;
   // Batch Mode props
   batchActive?: boolean;
   batchMode?: BatchMode;
@@ -77,6 +86,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onTrimRight,
   onDuplicateSelected,
   onDeleteSelected,
+  overlays = [],
+  selectedOverlayId = null,
+  onSelectOverlay,
+  selectedSegmentIds = [],
+  selectedOverlayIds = [],
+  onMarqueeSelect,
   batchActive = false,
   batchMode = 'independent',
   batchSamplePath = null,
@@ -98,6 +113,105 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   );
   const [pxPerSec, setPxPerSec] = useState(44);
   const [height, setHeight] = useState(263);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const marqueeRef = useRef<{ startX: number; startY: number; curX: number; curY: number; active: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const selSegSet = useMemo(() => new Set(selectedSegmentIds), [selectedSegmentIds]);
+  const selOvSet = useMemo(() => new Set(selectedOverlayIds), [selectedOverlayIds]);
+
+  const handleMarqueePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !onMarqueeSelect) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest('#timeline-ruler') ||
+      target.closest('#playhead-stick') ||
+      target.closest('#playhead-handle') ||
+      target.closest('#timeline-horizontal-scrollbar') ||
+      target.closest('#timeline-horizontal-scrollbar-thumb') ||
+      target.closest('#timeline-bookmarks-row') ||
+      target.closest('.tl-el') ||
+      target.closest('.tl-bookmark')
+    ) {
+      return;
+    }
+    const area = trackAreaRef.current;
+    if (!area) return;
+    const rect = area.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    marqueeRef.current = { startX: x, startY: y, curX: x, curY: y, active: false };
+  };
+
+  const handleMarqueePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const m = marqueeRef.current;
+    const area = trackAreaRef.current;
+    if (!m || !area) return;
+    const rect = area.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    m.curX = x;
+    m.curY = y;
+    if (!m.active && (Math.abs(x - m.startX) > 4 || Math.abs(y - m.startY) > 4)) {
+      m.active = true;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (m.active) {
+      setMarquee({ x1: m.startX, y1: m.startY, x2: x, y2: y });
+    }
+  };
+
+  const handleMarqueePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const m = marqueeRef.current;
+    const area = trackAreaRef.current;
+    marqueeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (!m || !m.active || !area || !onMarqueeSelect) {
+      setMarquee(null);
+      if (m && !m.active && onMarqueeSelect) {
+        onMarqueeSelect([], []);
+      }
+      return;
+    }
+    suppressClickRef.current = true;
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
+
+    const left = Math.min(m.startX, m.curX);
+    const right = Math.max(m.startX, m.curX);
+    const top = Math.min(m.startY, m.curY);
+    const bottom = Math.max(m.startY, m.curY);
+    const areaRect = area.getBoundingClientRect();
+
+    const segIds = new Set<string>();
+    const ovIds = new Set<string>();
+    area.querySelectorAll<HTMLElement>('[data-tl-id]').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const elL = r.left - areaRect.left;
+      const elR = r.right - areaRect.left;
+      const elT = r.top - areaRect.top;
+      const elB = r.bottom - areaRect.top;
+      const hits = elL < right && elR > left && elT < bottom && elB > top;
+      if (!hits) return;
+      const id = el.dataset.tlId;
+      const kind = el.dataset.tlKind;
+      if (!id) return;
+      if (kind === 'ov') ovIds.add(id);
+      else if (kind === 'seg') segIds.add(id);
+    });
+    setMarquee(null);
+    onMarqueeSelect(Array.from(segIds), Array.from(ovIds));
+  };
   const [bookmarks, setBookmarks] = useState<number[]>([]);
   const scrubbingRef = useRef(false);
   const scrubCleanupRef = useRef<(() => void) | null>(null);
@@ -611,6 +725,49 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           <div style={{ height: 24, flexShrink: 0 }} />
           <div style={{ height: 15, flexShrink: 0 }} />
 
+          {overlays.length > 0 &&
+            [...overlays]
+              .sort((a, b) => (b.layer || 1) - (a.layer || 1))
+              .map((ov) => {
+                const iconByType: Record<OverlayItem['type'], string> = {
+                  text: 'title',
+                  rect: 'crop_square',
+                  image: 'image',
+                  blur: 'blur_on',
+                };
+                const colorByType: Record<OverlayItem['type'], string> = {
+                  text: '#5dbaa0',
+                  rect: '#ba8f5d',
+                  image: '#5d93ba',
+                  blur: '#ba5d7a',
+                };
+                const isSel = ov.id === selectedOverlayId;
+                return (
+                  <div
+                    key={ov.id}
+                    className="tl-track-label"
+                    style={{
+                      height: 30,
+                      cursor: 'pointer',
+                      background: isSel ? 'rgba(226, 180, 81, 0.08)' : undefined,
+                      opacity: ov.visible === false ? 0.45 : 1,
+                    }}
+                    title={`Layer ${ov.layer || 1} · ${ov.label || ov.type}`}
+                    onClick={() => onSelectOverlay?.(ov.id)}
+                  >
+                    <span
+                      className="material-symbols-rounded"
+                      style={{ fontSize: 14, color: colorByType[ov.type] || 'var(--muted)' }}
+                    >
+                      {iconByType[ov.type] || 'layers'}
+                    </span>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: isSel ? 'var(--accent)' : 'var(--faint)' }}>
+                      L{ov.layer || 1}
+                    </span>
+                  </div>
+                );
+              })}
+
           <div className="tl-track-label" style={{ height: 38 }}>
             <span
               role="button"
@@ -668,8 +825,34 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           >
             <div
               ref={trackAreaRef}
-              style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}
+              style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column', userSelect: 'none' }}
+              onPointerDown={handleMarqueePointerDown}
+              onPointerMove={handleMarqueePointerMove}
+              onPointerUp={handleMarqueePointerUp}
+              onPointerCancel={handleMarqueePointerUp}
+              onClickCapture={(e) => {
+                if (suppressClickRef.current) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                }
+              }}
             >
+              {marquee && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: Math.min(marquee.x1, marquee.x2),
+                    top: Math.min(marquee.y1, marquee.y2),
+                    width: Math.abs(marquee.x2 - marquee.x1),
+                    height: Math.abs(marquee.y2 - marquee.y1),
+                    background: 'rgba(226, 180, 81, 0.14)',
+                    border: '1px solid var(--accent)',
+                    borderRadius: 3,
+                    pointerEvents: 'none',
+                    zIndex: 40,
+                  }}
+                />
+              )}
               {/* Ruler Row */}
               <div
                 id="timeline-ruler"
@@ -699,6 +882,73 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 ))}
               </div>
 
+              {/* Stacked Overlay Layers (one row per overlay, highest layer on top) */}
+              {overlays.length > 0 &&
+                [...overlays]
+                  .sort((a, b) => (b.layer || 1) - (a.layer || 1))
+                  .map((ov) => {
+                    const left = ov.startTime * pxPerSec + 1;
+                    const width = Math.max(10, (ov.endTime - ov.startTime) * pxPerSec - 2);
+                    const colorByType: Record<OverlayItem['type'], string> = {
+                      text: '#5dbaa0',
+                      rect: '#ba8f5d',
+                      image: '#5d93ba',
+                      blur: '#ba5d7a',
+                    };
+                    const c = colorByType[ov.type] || '#8f8f8b';
+                    const isSel = ov.id === selectedOverlayId || selOvSet.has(ov.id);
+                    const label =
+                      ov.type === 'text'
+                        ? ov.text || 'Chữ'
+                        : ov.type === 'rect'
+                          ? 'Khối màu'
+                          : ov.type === 'image'
+                            ? ov.label || 'Ảnh'
+                            : `Blur · ${ov.blurStyle || 'gaussian'}`;
+                    return (
+                      <div
+                        key={ov.id}
+                        style={{
+                          position: 'relative',
+                          height: 30,
+                          borderBottom: '1px solid #141414',
+                          background: isSel ? 'rgba(226, 180, 81, 0.04)' : undefined,
+                          flexShrink: 0,
+                        }}
+                        onClick={seekFromEvent}
+                      >
+                        <div
+                          className={`tl-el${isSel ? ' tl-selected' : ''}`}
+                          data-tl-kind="ov"
+                          data-tl-id={ov.id}
+                          style={{
+                            left,
+                            width,
+                            top: 3,
+                            height: 24,
+                            cursor: 'pointer',
+                            background: `${c}2e`,
+                            border: `1px solid ${isSel ? 'var(--accent)' : c}`,
+                            borderRadius: 4,
+                            opacity: ov.visible === false ? 0.4 : 1,
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectOverlay?.(ov.id);
+                            onSeek(ov.startTime);
+                          }}
+                          title={`Layer ${ov.layer || 1} · ${label} (${fmtTime(ov.startTime)} → ${fmtTime(ov.endTime)})`}
+                        >
+                          {width >= 24 && (
+                            <span className="tl-el-label" style={{ color: '#e9e9e7', fontSize: 10.5 }}>
+                              {label}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
               {/* Fixed Subtitle Track (#5DBAA0 teal) */}
               <div
                 className={!showSubtitles ? 'tl-row-off' : ''}
@@ -716,7 +966,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   return (
                     <div
                       key={seg.id}
-                      className={`tl-el tl-el-sub${seg.id === selectedId ? ' tl-selected' : ''}`}
+                      className={`tl-el tl-el-sub${seg.id === selectedId || selSegSet.has(seg.id) ? ' tl-selected' : ''}`}
+                      data-tl-kind="seg"
+                      data-tl-id={seg.id}
                       style={{ left, width, top: 4, height: 30, cursor: 'pointer' }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -776,7 +1028,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     return (
                       <div
                         key={`tts-${seg.id}`}
-                        className={`tl-el tl-el-tts${seg.id === selectedId ? ' tl-selected' : ''}`}
+                        className={`tl-el tl-el-tts${seg.id === selectedId || selSegSet.has(seg.id) ? ' tl-selected' : ''}`}
+                      data-tl-kind="seg"
+                      data-tl-id={seg.id}
                         style={{ left, width, top: 4, height: 30, cursor: 'pointer' }}
                         onClick={(e) => {
                           e.stopPropagation();

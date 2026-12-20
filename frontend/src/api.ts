@@ -96,6 +96,7 @@ export const api = {
       {},
     ),
   openFolderDialog: () => postJson<{ dirPath?: string | null }>('/api/transcript/dialog/open-folder', {}),
+  openMediaDialog: () => postJson<{ filePath?: string | null }>('/api/transcript/dialog/open-media', {}),
   saveSubtitlesDialog: () =>
     postJson<{ filePath?: string | null }>('/api/transcript/dialog/save-subtitles', {}),
   saveProjectDialog: () =>

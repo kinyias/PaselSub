@@ -35,8 +35,10 @@ import type {
   BatchSampleConfig,
   BatchSession,
   BatchVideoStatus,
+  BlurStyle,
   LogEntry,
   MediaInfo,
+  OverlayItem,
   Segment,
   TaskProgressState,
   TimingPlan,
@@ -61,6 +63,10 @@ export default function App() {
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [overlays, setOverlays] = useState<OverlayItem[]>([]);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [selectedSegmentIds, setSelectedSegmentIds] = useState<string[]>([]);
+  const [selectedOverlayIds, setSelectedOverlayIds] = useState<string[]>([]);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
@@ -945,10 +951,14 @@ export default function App() {
           if (typeof pd.globalVoiceRate === 'number') setGlobalVoiceRate(pd.globalVoiceRate);
           if (typeof pd.videoVolume === 'number') setVideoVolume(pd.videoVolume);
           if (typeof pd.ttsVolume === 'number') setTtsVolume(pd.ttsVolume);
+          setOverlays(Array.isArray(pd.overlays) ? (pd.overlays as OverlayItem[]) : []);
+          setSelectedOverlayId(null);
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
           setSegments([]);
           setSelectedId(null);
+          setOverlays([]);
+          setSelectedOverlayId(null);
           message.success('Đã nhập video thành công.');
         }
         setActiveView('transcript');
@@ -979,6 +989,7 @@ export default function App() {
       await api.autoSaveProject(videoPath, {
         videoPath,
         segments,
+        overlays,
         voiceId,
         ttsSpeed,
         fitMode,
@@ -1042,12 +1053,13 @@ export default function App() {
 
   // Auto-save project.json whenever segments or dubbing parameters change
   useEffect(() => {
-    if (!videoPath || segments.length === 0) return;
+    if (!videoPath || (segments.length === 0 && overlays.length === 0)) return;
     const timer = window.setTimeout(() => {
       api
         .autoSaveProject(videoPath, {
           videoPath,
           segments,
+          overlays,
           voiceId,
           ttsSpeed,
           fitMode,
@@ -1060,7 +1072,7 @@ export default function App() {
         });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [videoPath, segments, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+  }, [videoPath, segments, overlays, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
   const addBatchPaths = useCallback(
     async (rawPaths: string[]) => {
@@ -2524,13 +2536,184 @@ export default function App() {
     }
   };
 
+  const handleAddOverlay = (type: 'text' | 'rect' | 'blur', blurStyle?: BlurStyle) => {
+    const dur = mediaInfo?.duration || 30;
+    const start = Math.max(0, Math.min(currentTime, Math.max(0, dur - 0.5)));
+    const end = Math.min(dur, start + 5);
+    const id = uid('ov');
+    const nextLayer = overlays.length + 1;
+    let item: OverlayItem;
+    if (type === 'text') {
+      item = {
+        id,
+        type: 'text',
+        label: 'Lớp chữ',
+        layer: nextLayer,
+        startTime: start,
+        endTime: end,
+        x: 20,
+        y: 12,
+        width: 60,
+        height: 12,
+        visible: true,
+        text: 'Nhập nội dung chữ',
+        fontFamily: 'Manrope',
+        fontSize: 32,
+        fontColor: '#ffffff',
+        opacity: 1,
+        bgEnabled: true,
+        backgroundColor: '#000000',
+        bgOpacity: 0.5,
+        strokeEnabled: false,
+        strokeColor: '#000000',
+        strokeWidth: 15,
+      };
+    } else if (type === 'rect') {
+      item = {
+        id,
+        type: 'rect',
+        label: 'Khối màu',
+        layer: nextLayer,
+        startTime: start,
+        endTime: end,
+        x: 25,
+        y: 35,
+        width: 50,
+        height: 18,
+        visible: true,
+        color: '#10b981',
+        opacity: 0.65,
+        borderWidth: 2,
+        borderColor: '#10b981',
+      };
+    } else {
+      const style: BlurStyle = blurStyle || 'gaussian';
+      const defaultOpacity = style === 'frostedGlass' ? 160 : style === 'blurStrip' ? 120 : 100;
+      const defaultBand = style === 'removeSubtitle' ? 6 : 4;
+      item = {
+        id,
+        type: 'blur',
+        label: `Blur · ${style}`,
+        layer: nextLayer,
+        startTime: start,
+        endTime: end,
+        x: style === 'removeSubtitle' || style === 'blurStrip' ? 10 : style === 'removeLogo' ? 6 : 30,
+        y: style === 'removeSubtitle' || style === 'blurStrip' ? 76 : style === 'removeLogo' ? 8 : 30,
+        width: style === 'removeSubtitle' || style === 'blurStrip' ? 80 : style === 'removeLogo' ? 20 : 36,
+        height: style === 'removeSubtitle' || style === 'blurStrip' ? 14 : style === 'removeLogo' ? 12 : 16,
+        visible: true,
+        blurStyle: style,
+        blurOpacity: defaultOpacity,
+        softness: 0.5,
+        pixelSize: 16,
+        stripDarkness: 35,
+        frostGrain: 30,
+        delogoBand: defaultBand,
+      };
+    }
+    setOverlays((prev) => [...prev, item]);
+    setSelectedOverlayId(id);
+  };
+
+  const handleAddImageOverlay = async () => {
+    try {
+      const res = await api.openMediaDialog();
+      if (!res.filePath) return;
+      const dur = mediaInfo?.duration || 30;
+      const start = Math.max(0, Math.min(currentTime, Math.max(0, dur - 0.5)));
+      const end = Math.min(dur, start + 5);
+      const id = uid('ov');
+      const item: OverlayItem = {
+        id,
+        type: 'image',
+        label: baseName(res.filePath),
+        layer: overlays.length + 1,
+        startTime: start,
+        endTime: end,
+        x: 32,
+        y: 25,
+        width: 36,
+        height: 36,
+        visible: true,
+        src: res.filePath,
+        opacity: 1,
+      };
+      setOverlays((prev) => [...prev, item]);
+      setSelectedOverlayId(id);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Không chọn được ảnh');
+    }
+  };
+
+  const handleChangeOverlayImage = async (id: string) => {
+    try {
+      const res = await api.openMediaDialog();
+      if (!res.filePath) return;
+      setOverlays((prev) =>
+        prev.map((o) =>
+          o.id === id ? { ...o, src: res.filePath || o.src, label: baseName(res.filePath || '') } : o,
+        ),
+      );
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Không đổi được ảnh');
+    }
+  };
+
+  const handleUpdateOverlay = (id: string, patch: Partial<OverlayItem>) => {
+    setOverlays((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+  };
+
+  const handleMoveOverlayLayer = (id: string, direction: 'up' | 'down') => {
+    setOverlays((prev) => {
+      const sorted = [...prev].sort((a, b) => (a.layer || 1) - (b.layer || 1));
+      const idx = sorted.findIndex((o) => o.id === id);
+      if (idx < 0) return prev;
+      const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
+      if (targetIdx < 0 || targetIdx >= sorted.length) return prev;
+      const [moved] = sorted.splice(idx, 1);
+      sorted.splice(targetIdx, 0, moved);
+      return sorted.map((o, i) => ({ ...o, layer: i + 1 }));
+    });
+  };
+
+  const handleDeleteOverlay = (id: string) => {
+    setOverlays((prev) => {
+      const remaining = prev
+        .filter((o) => o.id !== id)
+        .sort((a, b) => (a.layer || 1) - (b.layer || 1))
+        .map((o, i) => ({ ...o, layer: i + 1 }));
+      return remaining;
+    });
+    setSelectedOverlayId((prev) => (prev === id ? null : prev));
+  };
+
+  const handleDuplicateOverlay = (id: string) => {
+    const src = overlays.find((o) => o.id === id);
+    if (!src) return;
+    const copyId = uid('ov');
+    const copy: OverlayItem = {
+      ...src,
+      id: copyId,
+      layer: overlays.length + 1,
+      x: Math.min(95, src.x + 2),
+      y: Math.min(95, src.y + 2),
+    };
+    setOverlays((prev) => [...prev, copy]);
+    setSelectedOverlayId(copyId);
+  };
+
   const handleStartExport = async (payload: Record<string, unknown>) => {
     const opId = uid('exp');
     activeOpIdRef.current = opId;
     setBusyOp('export');
     setExportProgress({ pct: 0, stage: 'Chuẩn bị...', fps: '', speed: '', encoder: '' });
     try {
-      const res = await api.exportVideo({ ...payload, opId });
+      const res = await api.exportVideo({
+        ...payload,
+        overlays,
+        burnOverlays: payload.burnOverlays !== false,
+        opId,
+      });
       if (res.success && res.outputFilePath) {
         setLastExportedPath(res.outputFilePath);
         setExportOpen(false);
@@ -2919,6 +3102,54 @@ export default function App() {
     }
   };
 
+  const handleMarqueeSelect = (segIds: string[], ovIds: string[]) => {
+    setSelectedSegmentIds(segIds);
+    setSelectedOverlayIds(ovIds);
+    if (ovIds.length > 0 && segIds.length === 0) {
+      setSelectedOverlayId(ovIds[0]);
+      setSelectedId(null);
+    } else if (segIds.length > 0 && ovIds.length === 0) {
+      setSelectedId(segIds[0]);
+      setSelectedOverlayId(null);
+    } else if (ovIds.length > 0) {
+      setSelectedOverlayId(ovIds[0]);
+      setSelectedId(segIds[0] || null);
+    } else {
+      setSelectedId(null);
+      setSelectedOverlayId(null);
+    }
+  };
+
+  const handleDeleteSelectedItems = () => {
+    const segSet = new Set(selectedSegmentIds);
+    const ovSet = new Set(selectedOverlayIds);
+    if (segSet.size === 0 && ovSet.size === 0) {
+      if (selectedOverlayId) {
+        handleDeleteOverlay(selectedOverlayId);
+        return;
+      }
+      if (selectedId) {
+        deleteSegment(selectedId);
+      }
+      return;
+    }
+    if (ovSet.size > 0) {
+      setOverlays((prev) =>
+        prev
+          .filter((o) => !ovSet.has(o.id))
+          .sort((a, b) => (a.layer || 1) - (b.layer || 1))
+          .map((o, i) => ({ ...o, layer: i + 1 })),
+      );
+      setSelectedOverlayId(null);
+      setSelectedOverlayIds([]);
+    }
+    if (segSet.size > 0) {
+      setSegments((prev) => prev.filter((s) => !segSet.has(s.id)));
+      setSelectedId(null);
+      setSelectedSegmentIds([]);
+    }
+  };
+
   // Global studio hotkeys: Space, S, Delete, ArrowLeft/Right
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2931,9 +3162,16 @@ export default function App() {
       } else if (e.key === 's' || e.key === 'S') {
         e.preventDefault();
         splitAtPlayhead();
-      } else if (e.key === 'Delete' && selectedId) {
-        e.preventDefault();
-        deleteSegment(selectedId);
+      } else if (e.key === 'Delete') {
+        if (
+          selectedSegmentIds.length > 0 ||
+          selectedOverlayIds.length > 0 ||
+          selectedOverlayId ||
+          selectedId
+        ) {
+          e.preventDefault();
+          handleDeleteSelectedItems();
+        }
       } else if (e.key === 'ArrowLeft' && videoPath) {
         e.preventDefault();
         seekTo(Math.max(0, currentTime - 1));
@@ -3049,6 +3287,12 @@ export default function App() {
               onUpdateSubtitlePosition={(subX, subY) => {
                 setSegments((prev) => prev.map((s) => ({ ...s, subX, subY })));
               }}
+              overlays={overlays}
+              selectedOverlayId={selectedOverlayId}
+              onSelectOverlay={setSelectedOverlayId}
+              onAddOverlay={handleAddOverlay}
+              onAddImageOverlay={handleAddImageOverlay}
+              onUpdateOverlay={handleUpdateOverlay}
               taskProgress={taskProgress}
               onDismissTaskProgress={() => {
                 clearTaskHideTimer();
@@ -3065,7 +3309,12 @@ export default function App() {
               segments={segments}
               selectedId={selectedId}
               currentTime={currentTime}
-              onSelect={setSelectedId}
+              onSelect={(id) => {
+              setSelectedId(id);
+              setSelectedSegmentIds([id]);
+              setSelectedOverlayIds([]);
+              setSelectedOverlayId(null);
+            }}
               onSeek={seekTo}
               onUpdateSegment={updateSegment}
               onBulkUpdateSegments={setSegments}
@@ -3078,6 +3327,15 @@ export default function App() {
               onGenerateMissingTts={handleGenerateMissingTts}
               onImportSubtitlesFile={handleImportSubtitlesFile}
               onOpenShortcuts={() => setShortcutHelpOpen(true)}
+              overlays={overlays}
+              videoDuration={mediaInfo?.duration || 0}
+              selectedOverlayId={selectedOverlayId}
+              onSelectOverlay={setSelectedOverlayId}
+              onUpdateOverlay={handleUpdateOverlay}
+              onMoveOverlayLayer={handleMoveOverlayLayer}
+              onDeleteOverlay={handleDeleteOverlay}
+              onDuplicateOverlay={handleDuplicateOverlay}
+              onChangeOverlayImage={handleChangeOverlayImage}
             />
           </div>
 
@@ -3092,6 +3350,16 @@ export default function App() {
             ttsVolume={ttsVolume}
             muteTts={muteTts}
             selectedId={selectedId}
+            overlays={overlays}
+            selectedOverlayId={selectedOverlayId}
+            onSelectOverlay={(id) => {
+              setSelectedOverlayId(id);
+              setSelectedOverlayIds(id ? [id] : []);
+              setSelectedSegmentIds([]);
+            }}
+            selectedSegmentIds={selectedSegmentIds}
+            selectedOverlayIds={selectedOverlayIds}
+            onMarqueeSelect={handleMarqueeSelect}
             onTogglePlay={() => setPlayToggleSeq((n) => n + 1)}
             onToggleSubtitles={() => setShowSubtitles((v) => !v)}
             onToggleMuteTts={() => setMuteTts((v) => !v)}
@@ -3104,14 +3372,19 @@ export default function App() {
               setTtsVolume(v);
               updateSetting({ ttsVolume: v });
             }}
-            onSelect={setSelectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              setSelectedSegmentIds([id]);
+              setSelectedOverlayIds([]);
+              setSelectedOverlayId(null);
+            }}
             onSeek={seekTo}
             onAddAtPlayhead={() => addSegmentAt(currentTime)}
             onSplitAtPlayhead={splitAtPlayhead}
             onTrimLeft={trimSelectedLeft}
             onTrimRight={trimSelectedRight}
             onDuplicateSelected={duplicateSelected}
-            onDeleteSelected={() => selectedId && deleteSegment(selectedId)}
+            onDeleteSelected={handleDeleteSelectedItems}
             batchActive={batchSession.active}
             batchMode={batchSession.mode}
             batchSamplePath={batchSession.samplePath}

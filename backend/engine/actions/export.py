@@ -107,6 +107,55 @@ def _cleanup_paths(paths: list[str | None]) -> None:
                 pass
 
 
+def _normalize_overlays_for_export(
+    overlays: list[dict[str, Any]],
+    out_w: int,
+    out_h: int,
+) -> list[dict[str, Any]]:
+    """Convert normalized percentage overlay boxes (0..100) to clamped pixel coordinates."""
+    vw = max(2, int(out_w or 1920))
+    vh = max(2, int(out_h or 1080))
+    min_dim = min(vw, vh)
+    result: list[dict[str, Any]] = []
+    for raw in overlays:
+        if not isinstance(raw, dict):
+            continue
+        ov = dict(raw)
+        if ov.get("visible") is False:
+            ov["realVisible"] = False
+            result.append(ov)
+            continue
+        ov.setdefault("realVisible", True)
+        if ov.get("type") in ("filter", "audio"):
+            result.append(ov)
+            continue
+        if ov.get("realX") is None or ov.get("realY") is None or ov.get("realWidth") is None or ov.get("realHeight") is None:
+            px_x = _js_round(float(ov.get("x") or 0) / 100.0 * vw)
+            px_y = _js_round(float(ov.get("y") or 0) / 100.0 * vh)
+            px_w = _js_round(float(ov.get("width") or 20) / 100.0 * vw)
+            px_h = _js_round(float(ov.get("height") or 12) / 100.0 * vh)
+            px_x = max(0, min(px_x, vw - 2))
+            px_y = max(0, min(px_y, vh - 2))
+            px_w = max(2, min(px_w, vw - px_x))
+            px_h = max(2, min(px_h, vh - px_y))
+            ov["realX"] = px_x
+            ov["realY"] = px_y
+            ov["realWidth"] = px_w
+            ov["realHeight"] = px_h
+        if ov.get("type") == "text" and ov.get("realFontSize") is None:
+            fs = float(ov.get("fontSize") or 28)
+            ov["realFontSize"] = max(10, _js_round(fs * (vh / 720.0)))
+        if ov.get("type") == "blur":
+            if ov.get("realBlurRadius") is None:
+                ov["realBlurRadius"] = max(12, _js_round(min_dim / 28.0))
+            if ov.get("realPixelSize") is None:
+                ov["realPixelSize"] = max(4, _js_round(float(ov.get("pixelSize") or 16) * (vw / 1280.0)))
+            if ov.get("realDelogoBand") is None:
+                ov["realDelogoBand"] = max(2, _js_round(float(ov.get("delogoBand") or 4) * (vw / 1280.0)))
+        result.append(ov)
+    return result
+
+
 def export_video(
     data: dict[str, Any],
     settings: dict[str, Any] | None = None,
@@ -321,7 +370,11 @@ def export_video(
         )
 
     burn_segs = segs_with_dur if opts["burnSubtitles"] else []
-    burn_overlays = list(overlays) if opts["burnOverlays"] else []
+    burn_overlays = _normalize_overlays_for_export(
+        list(overlays) if opts["burnOverlays"] else [],
+        out_w=out_w,
+        out_h=out_h,
+    )
 
     # Probe video overlay audio tracks
     vid_ov_srcs = list(
