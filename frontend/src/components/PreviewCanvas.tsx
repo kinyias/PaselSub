@@ -106,6 +106,59 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const [tool, setTool] = useState<'select' | 'hand'>('select');
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const canvasAreaRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    setVideoDims({ w: 0, h: 0 });
+  }, [videoPath]);
+
+  useEffect(() => {
+    const el = canvasAreaRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.max(0, el.clientWidth - 32);
+      const h = Math.max(0, el.clientHeight - 32);
+      setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveRatio = useMemo(() => {
+    if (aspectRatio !== 'original') {
+      const [rw, rh] = aspectRatio.split(':').map(Number);
+      if (rw > 0 && rh > 0) return rw / rh;
+    }
+    if (mediaInfo && mediaInfo.width > 0 && mediaInfo.height > 0) {
+      return mediaInfo.width / mediaInfo.height;
+    }
+    if (videoDims.w > 0 && videoDims.h > 0) {
+      return videoDims.w / videoDims.h;
+    }
+    return null;
+  }, [aspectRatio, mediaInfo, videoDims]);
+
+  const wrapperSizeStyle = useMemo<React.CSSProperties>(() => {
+    if (effectiveRatio && stageSize.w > 0 && stageSize.h > 0) {
+      const stageRatio = stageSize.w / stageSize.h;
+      if (stageRatio > effectiveRatio) {
+        const h = stageSize.h;
+        return { width: Math.round(h * effectiveRatio), height: Math.round(h) };
+      }
+      const w = stageSize.w;
+      return { width: Math.round(w), height: Math.round(w / effectiveRatio) };
+    }
+    if (effectiveRatio) {
+      return effectiveRatio < 1
+        ? { height: '100%', width: 'auto', aspectRatio: String(effectiveRatio) }
+        : { width: '100%', height: 'auto', aspectRatio: String(effectiveRatio) };
+    }
+    return { width: 'min(100%, 820px)', height: 'auto' };
+  }, [effectiveRatio, stageSize]);
 
   const srcUrl = useMemo(() => (videoPath ? streamFileUrl(videoPath) : ''), [videoPath]);
 
@@ -663,6 +716,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       {/* Canvas Area */}
       <div
+        ref={canvasAreaRef}
         id="canvas-area"
         onMouseDown={onStageMouseDown}
         onMouseMove={onStageMouseMove}
@@ -737,12 +791,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         ) : (
           <div
             id="video-preview-wrapper"
-            className={`relative group flex items-center justify-center max-w-full max-h-full ${
-              ASPECT_CLASS[aspectRatio] || ''
-            }`}
+            className="relative group flex items-center justify-center max-w-full max-h-full"
             style={{
-              width: aspectRatio === 'original' ? 'min(100%, 820px)' : 'auto',
-              height: aspectRatio === 'original' ? 'auto' : '100%',
+              ...wrapperSizeStyle,
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: 'center center',
               transition: dragRef.current ? 'none' : 'transform 0.14s ease',
@@ -801,17 +852,21 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   onPlayStateChange(false);
                 }}
                 onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth > 0 && v.videoHeight > 0) {
+                    setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                  }
                   applyVideoVolume(videoVolumeRef.current);
-                  e.currentTarget.playbackRate = playbackRateRef.current;
-                  if (Number.isFinite(e.currentTarget.duration)) {
-                    onDurationDetected(e.currentTarget.duration);
+                  v.playbackRate = playbackRateRef.current;
+                  if (Number.isFinite(v.duration)) {
+                    onDurationDetected(v.duration);
                   }
                 }}
                 style={{
                   maxWidth: '100%',
                   maxHeight: '100%',
-                  width: aspectRatio === 'original' ? '100%' : '100%',
-                  height: aspectRatio === 'original' ? 'auto' : '100%',
+                  width: '100%',
+                  height: '100%',
                   objectFit: aspectRatio === 'original' ? 'contain' : 'cover',
                   display: 'block',
                   cursor: tool === 'hand' ? 'grab' : 'pointer',

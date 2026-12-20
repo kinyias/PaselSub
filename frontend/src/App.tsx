@@ -73,6 +73,7 @@ export default function App() {
   const [voiceId, setVoiceId] = useState('bv:vi_female_huong');
   const [ttsSpeed, setTtsSpeed] = useState(1.0);
   const [fitMode, setFitMode] = useState<'natural_flow' | 'speed_up_tts' | 'stretch_video'>('natural_flow');
+  const [fitRecheck, setFitRecheck] = useState(true);
   const [globalVoiceRate, setGlobalVoiceRate] = useState(1.0);
   const [videoVolume, setVideoVolume] = useState(0.2);
   const [ttsVolume, setTtsVolume] = useState(2.5);
@@ -2322,6 +2323,7 @@ export default function App() {
     setProgressLabel('Đang tạo giọng đọc...');
     const outDir = dataDir ? `${dataDir}\\tts` : dirName(videoPath) ? `${dirName(videoPath)}\\paselsub_tts` : '';
     try {
+      let latestSegs = segments;
       if (voiceId.startsWith('vieneu:')) {
         const items = segments.map((s) => ({
           id: s.id,
@@ -2338,15 +2340,15 @@ export default function App() {
           items,
         });
         const map = new Map(res.results.filter((r) => r.success).map((r) => [String(r.id), r]));
-        setSegments((prev) =>
-          prev.map((s) => {
-            const r = map.get(String(s.id));
-            return r ? { ...s, audioPath: r.outputPath, audioDuration: r.durationSeconds } : s;
-          }),
-        );
+        latestSegs = segments.map((s) => {
+          const r = map.get(String(s.id));
+          return r ? { ...s, audioPath: r.outputPath, audioDuration: r.durationSeconds } : s;
+        });
+        setSegments(latestSegs);
         message.success(`Hoàn tất TTS (${res.results.length - res.failed}/${res.results.length} câu).`);
       } else {
         let done = 0;
+        const nextMap = new Map<string, { audioPath: string; audioDuration?: number }>();
         for (const s of segments) {
           if (activeOpIdRef.current !== opId) break;
           const txt = (s.dubbingText || s.translation || s.text || '').trim();
@@ -2357,6 +2359,7 @@ export default function App() {
           const destPath = outDir ? `${outDir}\\tts_${s.id}.mp3` : undefined;
           try {
             const r = await api.generateTtsSingle({ text: txt, voiceId, destPath, speed: ttsSpeed, opId });
+            nextMap.set(String(s.id), { audioPath: r.outputPath, audioDuration: r.durationSeconds });
             setSegments((prev) =>
               prev.map((x) =>
                 x.id === s.id ? { ...x, audioPath: r.outputPath, audioDuration: r.durationSeconds } : x,
@@ -2369,7 +2372,14 @@ export default function App() {
           setProgressPct((done / segments.length) * 100);
           setProgressLabel(`Đang tạo TTS ${done}/${segments.length}`);
         }
+        latestSegs = segments.map((s) => {
+          const hit = nextMap.get(String(s.id));
+          return hit ? { ...s, audioPath: hit.audioPath, audioDuration: hit.audioDuration } : s;
+        });
         message.success('Đã hoàn tất tạo TTS.');
+      }
+      if (fitRecheck && activeOpIdRef.current === opId) {
+        await runVerifyFit(latestSegs, true);
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Tạo TTS hàng loạt thất bại');
@@ -2413,19 +2423,45 @@ export default function App() {
     }
   };
 
-  const handleVerifyFit = async () => {
+  const runVerifyFit = async (targetSegs: Segment[], quietIfOk = false) => {
     try {
       const res = await api.verifyDubbingFit({
-        segments,
+        segments: targetSegs,
         totalDuration: mediaInfo?.duration,
         globalVoiceRate,
       });
-      message.info(
-        `Đã đo ${res.stats.measured} câu · Cần rút gọn: ${res.condense.length} · Có thể khôi phục: ${res.restores.length}`,
-      );
+      if (res.condense.length > 0) {
+        const idxMap = new Map(targetSegs.map((s, i) => [String(s.id), i + 1]));
+        const preview = res.condense
+          .slice(0, 6)
+          .map((c) => `#${idxMap.get(String(c.id)) ?? c.id} (≤${c.budgetSyl} âm tiết)`)
+          .join(', ');
+        const more = res.condense.length > 6 ? ` và ${res.condense.length - 6} câu khác` : '';
+        notification.warning({
+          message: `Cần rút gọn ${res.condense.length} câu để khớp thời lượng`,
+          description: `Gợi ý câu: ${preview}${more}.`,
+          duration: 7,
+        });
+        appendLog(
+          `[Fit] Đã đo ${res.stats.measured} câu · Cần rút gọn ${res.condense.length} câu: ${preview}${more}`,
+          'info',
+        );
+      } else if (res.restores.length > 0) {
+        notification.info({
+          message: `Có thể khôi phục ${res.restores.length} câu`,
+          description: `Đã đo ${res.stats.measured} câu, không có câu nào vượt thời lượng.`,
+          duration: 5,
+        });
+      } else if (!quietIfOk) {
+        message.success(`Đã đo ${res.stats.measured} câu — tất cả đều khớp thời lượng.`);
+      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Kiểm tra độ khớp thất bại');
     }
+  };
+
+  const handleVerifyFit = async () => {
+    await runVerifyFit(segments, false);
   };
 
   const getModelForProvider = (providerName?: string) => {
@@ -2952,6 +2988,7 @@ export default function App() {
               voiceId={voiceId}
               ttsSpeed={ttsSpeed}
               fitMode={fitMode}
+              fitRecheck={fitRecheck}
               globalVoiceRate={globalVoiceRate}
               videoVolume={videoVolume}
               ttsVolume={ttsVolume}
@@ -2970,6 +3007,7 @@ export default function App() {
                 setFitMode(m);
                 updateSetting({ ttsFitMode: m });
               }}
+              onChangeFitRecheck={setFitRecheck}
               onChangeGlobalVoiceRate={setGlobalVoiceRate}
               onOpenVoicePicker={() => setVoicePickerOpen(true)}
               onTranscribe={handleTranscribe}

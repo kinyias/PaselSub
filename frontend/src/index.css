@@ -146,6 +146,7 @@
    Exact Design Tokens from dubbing/frontend/assets/index-BPR9jalU.css
    ═══════════════════════════════════════════════════════════════ */
 :root {
+  color-scheme: dark;
   --accent: #e2b451;
   --accent-600: #d69f3e;
   --accent-50: color-mix(in srgb, var(--accent) 13%, transparent);
@@ -1024,22 +1025,40 @@
   border-bottom: 1px solid var(--border);
 }
 .canvas-toolbar #ratio-select {
-  background-color: rgba(255, 255, 255, 0.04);
-  border: none;
+  background-color: #161615;
+  border: 1px solid var(--border-2);
   color: var(--ink);
+  color-scheme: dark;
   border-radius: 6px;
   height: 26px;
-  padding: 0 24px 0 8px;
-  font-size: 11px;
+  padding: 0 24px 0 9px;
+  font-size: 11.5px;
   font-weight: 500;
   font-family: var(--body);
   outline: none;
   cursor: pointer;
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238f8f8b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23cfcfcc' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 6px center;
-  min-width: 72px;
+  min-width: 78px;
+  transition: background-color 0.14s, border-color 0.14s;
+}
+.canvas-toolbar #ratio-select:hover {
+  background-color: #20201d;
+  border-color: var(--border-input-hover);
+}
+.canvas-toolbar #ratio-select:focus {
+  border-color: var(--accent);
+}
+select option,
+select optgroup {
+  background-color: #161615;
+  color: #e9e9e7;
+}
+select option:checked {
+  background-color: #2a2417;
+  color: #f0c869;
 }
 .canvas-icon-btn {
   width: 28px;

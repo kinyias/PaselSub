@@ -11,6 +11,7 @@ interface LeftPanelProps {
   voiceId: string;
   ttsSpeed: number;
   fitMode: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
+  fitRecheck: boolean;
   globalVoiceRate: number;
   videoVolume: number;
   ttsVolume: number;
@@ -23,6 +24,7 @@ interface LeftPanelProps {
   onUpdateSetting: (patch: Partial<AppSettings>) => void;
   onChangeTtsSpeed: (v: number) => void;
   onChangeFitMode: (m: 'natural_flow' | 'speed_up_tts' | 'stretch_video') => void;
+  onChangeFitRecheck: (v: boolean) => void;
   onChangeGlobalVoiceRate: (v: number) => void;
   onOpenVoicePicker: () => void;
   onTranscribe: () => void;
@@ -102,6 +104,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   voiceId,
   ttsSpeed,
   fitMode,
+  fitRecheck,
   globalVoiceRate,
   timingPlan,
   busyOp,
@@ -110,6 +113,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   onUpdateSetting,
   onChangeTtsSpeed,
   onChangeFitMode,
+  onChangeFitRecheck,
   onChangeGlobalVoiceRate,
   onOpenVoicePicker,
   onTranscribe,
@@ -131,8 +135,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   const [openAsr, setOpenAsr] = useState(true);
   const [openTrans, setOpenTrans] = useState(true);
   const [showKey, setShowKey] = useState(false);
-  const [rateMode, setRateMode] = useState<'auto' | 'manual'>('manual');
-  const [fitRecheck, setFitRecheck] = useState(false);
+  const [rateMode, setRateMode] = useState<'auto' | 'manual'>('auto');
 
   const provider = String(settings.translateProvider || 'custom').toLowerCase();
   const providerKeyInfo = PROVIDER_KEY_MAP[provider];
@@ -691,7 +694,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   <input
                     type="checkbox"
                     checked={fitRecheck}
-                    onChange={(e) => setFitRecheck(e.target.checked)}
+                    onChange={(e) => onChangeFitRecheck(e.target.checked)}
                   />
                   <span className="ez-switch-track">
                     <span className="ez-switch-thumb" />
