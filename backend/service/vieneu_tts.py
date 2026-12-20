@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from core.ws_manager import ws_manager
 from engine.helpers import get_temp_dir
 from service.setting import load_transcript_settings
+from service.vieneu_worker_manager import is_venv_installed, send_worker_command
 
 logger = logging.getLogger("service_vieneu")
 
@@ -43,7 +44,12 @@ def get_vieneu_engine():
         if _vieneu_instance is not None:
             return _vieneu_instance
 
-        from vieneu import Vieneu
+        try:
+            from vieneu import Vieneu
+        except ImportError as exc:
+            raise RuntimeError(
+                "Chưa cài đặt VieNeu-TTS & PyTorch. Vui lòng mở Cài đặt → Hiệu năng máy để bấm cài đặt."
+            ) from exc
 
         settings = load_transcript_settings()
         local_tts = settings.get("localTts", {})
@@ -159,7 +165,15 @@ def generate_tts_batch_sync(
     )
     ffmpeg_path = settings.get("ffmpegPath") or "ffmpeg"
 
-    engine = get_vieneu_engine()
+    engine = None
+    use_worker = is_venv_installed()
+    worker_cfg = {
+        "max_batch_size": max_batch_size,
+        "threads": int(vieneu_cfg.get("threads", 0) or 0),
+        "gpu_slot": str(vieneu_cfg.get("gpuSlot", "on")).lower(),
+    }
+    if not use_worker:
+        engine = get_vieneu_engine()
     results: List[Optional[Dict[str, Any]]] = [None] * len(items)
     failed_count = 0
     cancelled = False
@@ -185,26 +199,94 @@ def generate_tts_batch_sync(
                 texts = [str(it.get("text") or "").strip() or "." for it in chunk_items]
 
                 batch_error = None
-                try:
-                    t0 = time.time()
-                    audios = engine.infer_batch(texts, voice=voice, batch_size=max_batch_size, temperature=temperature)
-                    logger.info("[VieNeu] Batch %d items (voice='%s') done in %.2fs", len(texts), voice, time.time() - t0)
-                except Exception as exc:
-                    batch_error = str(exc)
-                    logger.warning("[VieNeu] infer_batch failed (%s), falling back to single infer.", exc)
-                    audios = []
-                    for t in texts:
-                        try:
-                            audios.append(engine.infer(t, voice=voice, temperature=temperature))
-                        except Exception as e_ind:
-                            logger.error("[VieNeu] single infer failed: %s", e_ind)
-                            audios.append(None)
+                worker_results: Optional[List[Dict[str, Any]]] = None
+                audios = []
+                if use_worker:
+                    dest_paths = [
+                        os.path.normpath(
+                            it.get("destPath")
+                            or it.get("outputPath")
+                            or os.path.join(get_temp_dir(settings), f"tts_{str(it.get('id') or f'item_{orig_idx}')}.wav")
+                        )
+                        for orig_idx, it in chunk
+                    ]
+                    try:
+                        t0 = time.time()
+                        resp = send_worker_command({
+                            "cmd": "infer_batch",
+                            "cfg": worker_cfg,
+                            "texts": texts,
+                            "voice": voice,
+                            "dest_paths": dest_paths,
+                            "batch_size": max_batch_size,
+                            "temperature": temperature,
+                        })
+                        if resp.get("ok"):
+                            worker_results = list(resp.get("results") or [])
+                            logger.info("[VieNeu Worker] Batch %d items (voice='%s') done in %.2fs", len(texts), voice, time.time() - t0)
+                        else:
+                            batch_error = resp.get("error") or "Worker error"
+                            logger.warning("[VieNeu Worker] Batch failed: %s", batch_error)
+                    except Exception as exc:
+                        batch_error = str(exc)
+                        logger.error("[VieNeu Worker] IPC failed: %s", exc)
+                else:
+                    try:
+                        t0 = time.time()
+                        audios = engine.infer_batch(texts, voice=voice, batch_size=max_batch_size, temperature=temperature)
+                        logger.info("[VieNeu] Batch %d items (voice='%s') done in %.2fs", len(texts), voice, time.time() - t0)
+                    except Exception as exc:
+                        batch_error = str(exc)
+                        logger.warning("[VieNeu] infer_batch failed (%s), falling back to single infer.", exc)
+                        audios = []
+                        for t in texts:
+                            try:
+                                audios.append(engine.infer(t, voice=voice, temperature=temperature))
+                            except Exception as e_ind:
+                                logger.error("[VieNeu] single infer failed: %s", e_ind)
+                                audios.append(None)
 
                 for idx_in_chunk, (orig_idx, it) in enumerate(zip(chunk_indices, chunk_items)):
                     item_id = str(it.get("id") or f"item_{orig_idx}")
                     dest_path = it.get("destPath") or it.get("outputPath") or os.path.join(get_temp_dir(settings), f"tts_{item_id}.wav")
                     norm_path = os.path.normpath(dest_path)
                     os.makedirs(os.path.dirname(os.path.abspath(norm_path)), exist_ok=True)
+
+                    if use_worker:
+                        wres = worker_results[idx_in_chunk] if (worker_results and idx_in_chunk < len(worker_results)) else None
+                        if not wres or not wres.get("ok"):
+                            failed_count += 1
+                            results[orig_idx] = {
+                                "success": False, "outputPath": norm_path, "engine": "vieneu",
+                                "durationSeconds": 0.0, "durationFit": False, "validAudio": False,
+                                "id": item_id, "sizeBytes": 0, "error": (wres.get("error") if wres else None) or batch_error or "Generation failed",
+                            }
+                            continue
+                        try:
+                            item_speed = float(it.get("speed") or 1.0)
+                            if abs(item_speed - 1.0) >= 0.02:
+                                _adjust_audio_speed(norm_path, item_speed, ffmpeg_path)
+                            size_bytes = os.path.getsize(norm_path) if os.path.exists(norm_path) else 0
+                            duration_sec = float(wres.get("duration") or 0.0)
+                            if abs(item_speed - 1.0) >= 0.02 and item_speed > 0:
+                                duration_sec /= item_speed
+                            target_dur = it.get("targetDuration")
+                            duration_fit = bool(target_dur is not None and float(target_dur) > 0 and duration_sec <= float(target_dur) * 1.05)
+                            results[orig_idx] = {
+                                "success": True, "outputPath": norm_path, "engine": "vieneu",
+                                "durationSeconds": duration_sec, "durationFit": duration_fit,
+                                "validAudio": bool(os.path.exists(norm_path) and size_bytes > 44),
+                                "id": item_id, "sizeBytes": size_bytes,
+                            }
+                        except Exception as save_err:
+                            failed_count += 1
+                            results[orig_idx] = {
+                                "success": False, "outputPath": norm_path, "engine": "vieneu",
+                                "durationSeconds": 0.0, "durationFit": False, "validAudio": False,
+                                "id": item_id, "sizeBytes": 0, "error": str(save_err),
+                            }
+                        continue
+
                     audio_arr = audios[idx_in_chunk] if idx_in_chunk < len(audios) else None
 
                     if audio_arr is None or len(audio_arr) == 0:

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
-import { api } from '../api';
+import { api, type VieneuWorkerStatus } from '../api';
 import type { AppSettings, TempStorageInfo } from '../types';
 
 interface SettingsModalProps {
@@ -48,6 +48,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [tempInfo, setTempInfo] = useState<TempStorageInfo | null>(null);
   const [clearingTemp, setClearingTemp] = useState(false);
+  const [vieneuStatus, setVieneuStatus] = useState<VieneuWorkerStatus | null>(null);
+  const [vieneuMode, setVieneuMode] = useState<'cuda' | 'cpu'>('cpu');
+  const [vieneuBusy, setVieneuBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -79,7 +82,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       },
     });
     api.getTempInfo().then(setTempInfo).catch(() => setTempInfo(null));
+    api
+      .getVieneuStatus()
+      .then((st) => {
+        setVieneuStatus(st);
+        setVieneuMode(st.gpuPresent ? 'cuda' : 'cpu');
+      })
+      .catch(() => setVieneuStatus(null));
   }, [open, settings]);
+
+  useEffect(() => {
+    if (!open || (!vieneuStatus?.installing && !vieneuStatus?.uninstalling)) return;
+    const timer = window.setInterval(() => {
+      api
+        .getVieneuStatus()
+        .then((st) => {
+          setVieneuStatus(st);
+          if (!st.installing && !st.uninstalling) {
+            if (st.status === 'ready') {
+              message.success('Đã cập nhật môi trường VieNeu-TTS & PyTorch.');
+            } else if (st.status === 'error' && st.error) {
+              message.error(st.error);
+            }
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [open, vieneuStatus?.installing, vieneuStatus?.uninstalling]);
+
+  const handleInstallVieneu = async () => {
+    setVieneuBusy(true);
+    try {
+      const st = await api.installVieneu(vieneuMode);
+      setVieneuStatus(st);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Không thể bắt đầu cài đặt VieNeu-TTS.');
+    } finally {
+      setVieneuBusy(false);
+    }
+  };
+
+  const handleUninstallVieneu = async () => {
+    setVieneuBusy(true);
+    try {
+      const st = await api.uninstallVieneu();
+      setVieneuStatus(st);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Không thể gỡ cài đặt VieNeu-TTS.');
+    } finally {
+      setVieneuBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -191,6 +245,147 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
                 Cấu hình hiệu năng tạo giọng VieNeu (local GPU) và số luồng dịch AI song song.
               </p>
+
+              <div
+                id="vieneu-env-card"
+                style={{
+                  border: '1px solid var(--border-2)',
+                  borderRadius: 10,
+                  padding: '12px 14px',
+                  background: 'var(--panel-2)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--ink)' }}>
+                      VieNeu-TTS &amp; PyTorch (venv riêng)
+                    </span>
+                    <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                      {vieneuStatus?.gpuPresent
+                        ? `Phát hiện GPU: ${vieneuStatus.gpuName || 'NVIDIA'}`
+                        : 'Không phát hiện GPU NVIDIA — khuyên dùng bản CPU'}
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '3px 8px',
+                      borderRadius: 999,
+                      whiteSpace: 'nowrap',
+                      background:
+                        vieneuStatus?.status === 'ready'
+                          ? 'rgba(62, 207, 142, 0.14)'
+                          : vieneuStatus?.status === 'error'
+                            ? 'rgba(229, 72, 77, 0.14)'
+                            : vieneuStatus?.installing || vieneuStatus?.uninstalling
+                              ? 'rgba(226, 180, 81, 0.14)'
+                              : 'rgba(255, 255, 255, 0.06)',
+                      color:
+                        vieneuStatus?.status === 'ready'
+                          ? 'var(--green)'
+                          : vieneuStatus?.status === 'error'
+                            ? 'var(--danger)'
+                            : vieneuStatus?.installing || vieneuStatus?.uninstalling
+                              ? 'var(--accent)'
+                              : 'var(--muted)',
+                    }}
+                  >
+                    {vieneuStatus?.installing
+                      ? 'Đang cài...'
+                      : vieneuStatus?.uninstalling
+                        ? 'Đang gỡ...'
+                        : vieneuStatus?.status === 'ready'
+                          ? `Đã cài (${(vieneuStatus.mode || 'cpu').toUpperCase()})`
+                          : vieneuStatus?.status === 'error'
+                            ? 'Lỗi cài đặt'
+                            : 'Chưa cài'}
+                  </span>
+                </div>
+
+                {vieneuStatus?.installed && (
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                    {vieneuStatus.torchVersion && <span>PyTorch: {vieneuStatus.torchVersion}</span>}
+                    {vieneuStatus.vieneuVersion && <span>VieNeu: {vieneuStatus.vieneuVersion}</span>}
+                    {vieneuStatus.sizeBytes > 0 && <span>Dung lượng: {formatBytes(vieneuStatus.sizeBytes)}</span>}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    className="studio-select"
+                    style={{ width: 'auto', minWidth: 190 }}
+                    value={vieneuMode}
+                    disabled={Boolean(vieneuStatus?.installing || vieneuStatus?.uninstalling || vieneuBusy)}
+                    onChange={(e) => setVieneuMode(e.target.value === 'cuda' ? 'cuda' : 'cpu')}
+                  >
+                    <option value="cuda">PyTorch CUDA 12.4 (GPU NVIDIA)</option>
+                    <option value="cpu">PyTorch CPU (nhẹ hơn)</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    className="studio-btn primary"
+                    disabled={Boolean(vieneuStatus?.installing || vieneuStatus?.uninstalling || vieneuBusy)}
+                    onClick={handleInstallVieneu}
+                  >
+                    {vieneuStatus?.installing
+                      ? 'Đang cài đặt...'
+                      : vieneuStatus?.venvInstalled
+                        ? 'Cài lại / Đổi bản'
+                        : 'Cài đặt VieNeu & PyTorch'}
+                  </button>
+
+                  {vieneuStatus?.venvInstalled && (
+                    <button
+                      type="button"
+                      className="studio-btn"
+                      disabled={Boolean(vieneuStatus?.installing || vieneuStatus?.uninstalling || vieneuBusy)}
+                      onClick={handleUninstallVieneu}
+                      style={{ color: 'var(--danger)' }}
+                    >
+                      Gỡ cài đặt
+                    </button>
+                  )}
+                </div>
+
+                {vieneuStatus?.installerTool === null && !vieneuStatus.installed && (
+                  <span style={{ fontSize: 11.5, color: 'var(--accent)' }}>
+                    Cần có <code>uv</code> hoặc <code>Python 3.10–3.12</code> trên máy để tạo venv riêng.
+                  </span>
+                )}
+
+                {(vieneuStatus?.progressLog?.length || 0) > 0 && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      maxHeight: 110,
+                      overflowY: 'auto',
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: '#0b0b0b',
+                      border: '1px solid var(--border)',
+                      fontSize: 11,
+                      lineHeight: 1.45,
+                      color: 'var(--ink-2)',
+                      fontFamily: 'var(--font-mono)',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {vieneuStatus?.progressLog.slice(-12).join('\n')}
+                  </pre>
+                )}
+
+                {vieneuStatus?.venvPath && (
+                  <span style={{ fontSize: 11, color: 'var(--faint)', fontFamily: 'var(--font-mono)' }}>
+                    {vieneuStatus.venvPath}
+                  </span>
+                )}
+              </div>
 
               <div className="settings-field">
                 <label>Số câu dịch song song</label>
