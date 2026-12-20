@@ -18,7 +18,11 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))          # PaselSub/backend
-PASELSUB_DIR = os.path.dirname(BASE_DIR)                       # PaselSub
+PASELSUB_DIR = (
+    getattr(sys, "_MEIPASS", BASE_DIR)
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(BASE_DIR)
+)                                                              # PaselSub
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 

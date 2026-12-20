@@ -32,6 +32,7 @@ build/
 dist/
 installer/
 tools/*.exe
+tools/ffmpeg/
 *.spec
 *.exe
 
