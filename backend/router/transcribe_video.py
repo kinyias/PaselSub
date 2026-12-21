@@ -32,6 +32,10 @@ class TranscribeRequest(BaseModel):
     transcribeEngine: Optional[str] = "auto"
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     opId: Optional[str] = None
+    enableDiarization: Optional[bool] = False
+    numSpeakers: Optional[int] = None
+    threshold: Optional[float] = None
+    returnMeta: Optional[bool] = False
 
     class Config:
         extra = "allow"
@@ -77,12 +81,18 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
 
     engine = (req.get("transcribeEngine") or "capcut").lower().strip()
     op_id = req.get("opId") or f"transcribe_{uuid.uuid4().hex[:12]}"
+    enable_diar = bool(req.get("enableDiarization"))
+    return_meta = bool(req.get("returnMeta"))
     data = {
         "videoPath": video_path,
         "targetLang": req.get("targetLang", "vi"),
         "sourceLang": req.get("sourceLang", "auto"),
         "transcribeEngine": engine,
         "videoSegments": req.get("videoSegments") or [],
+        "enableDiarization": enable_diar,
+        "numSpeakers": req.get("numSpeakers"),
+        "threshold": req.get("threshold"),
+        "returnMeta": return_meta or enable_diar,
         "opId": op_id,
     }
 
@@ -118,21 +128,36 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
             on_event=_on_event,
             on_log=_on_log,
         )
-        res_segments = [
-            {
+        speakers: List[Dict[str, Any]] = []
+        if isinstance(raw_result, dict):
+            raw_items = raw_result.get("segments") or []
+            speakers = raw_result.get("speakers") or []
+        else:
+            raw_items = raw_result or []
+
+        res_segments = []
+        for idx, item in enumerate(raw_items):
+            if not isinstance(item, dict):
+                continue
+            seg_out: Dict[str, Any] = {
                 "id": str(item.get("id") or (idx + 1)),
                 "startTime": item.get("startTime", 0.0),
                 "endTime": item.get("endTime", 0.0),
                 "text": item.get("text", "") or "",
                 "translation": item.get("translation", "") or "",
             }
-            for idx, item in enumerate(raw_result or [])
-            if isinstance(item, dict)
-        ]
+            if item.get("speakerId") is not None:
+                seg_out["speakerId"] = item.get("speakerId")
+            if item.get("speakerMixed") is not None:
+                seg_out["speakerMixed"] = bool(item.get("speakerMixed"))
+            res_segments.append(seg_out)
+
         await ws_manager.broadcast_log(op_id, f"[Transcribe] Hoàn tất nhận dạng: {len(res_segments)} câu phụ đề.")
         await ws_manager.broadcast_op_progress(
             op="transcribe", op_id=op_id, stage="done", done=len(res_segments), total=len(res_segments), pct=100.0
         )
+        if return_meta:
+            return {"segments": res_segments, "speakers": speakers}
         return res_segments
     except ActionCancelledError:
         await ws_manager.broadcast_log(op_id, "[Transcribe] Đã hủy nhận dạng theo yêu cầu.")

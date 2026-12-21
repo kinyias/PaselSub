@@ -28,6 +28,8 @@ def transcribe_video(
     transcribe_engine = data.get("transcribeEngine") or "auto"
     video_segments = data.get("videoSegments")
     op_id = data.get("opId")
+    enable_diarization = bool(data.get("enableDiarization"))
+    return_meta = bool(data.get("returnMeta") or data.get("includeSpeakers"))
 
     if not video_path or not os.path.isfile(str(video_path)):
         raise RuntimeError(f"Không tìm thấy file video: {video_path}")
@@ -80,6 +82,7 @@ def transcribe_video(
             ) from exc
 
     segments: list[dict[str, Any]] | None = None
+    speakers: list[dict[str, Any]] = []
     engine_errors: list[str] = []
     try:
         if "bcut" in engines and os.path.exists(denoised_path):
@@ -179,6 +182,44 @@ def transcribe_video(
                 except Exception as exc:
                     send_log(f"[Transcribe] Groq STT failed: {exc}")
                     engine_errors.append(f"Groq: {exc}")
+
+        if segments and len(segments) > 0:
+            out_segments: list[dict[str, Any]] = [
+                {
+                    "id": str(idx + 1),
+                    "startTime": seg["startTime"],
+                    "endTime": seg["endTime"],
+                    "text": seg["text"],
+                    "translation": "",
+                }
+                for idx, seg in enumerate(segments)
+            ]
+            if enable_diarization:
+                try:
+                    from .diarize import diarize_video
+
+                    emit_progress("diarize", {"engine": "sherpa-onnx"})
+                    send_log("[Transcribe] Đang tách người nói & phân biệt Nam/Nữ...")
+                    diar_res = diarize_video(
+                        {
+                            "audioPath": denoised_path if os.path.exists(denoised_path) else str(video_path),
+                            "videoPath": str(video_path),
+                            "segments": out_segments,
+                            "numSpeakers": data.get("numSpeakers"),
+                            "threshold": data.get("threshold"),
+                            "videoSegments": video_segments,
+                            "opId": op_id,
+                        },
+                        settings=settings,
+                        log_fn=send_log,
+                        event_fn=send_event,
+                    )
+                    if isinstance(diar_res, dict):
+                        out_segments = diar_res.get("segments") or out_segments
+                        speakers = diar_res.get("speakers") or []
+                except Exception as exc:
+                    send_log(f"[Transcribe] ⚠ Bỏ qua tách người nói (không ảnh hưởng phụ đề): {exc}")
+            segments = out_segments
     finally:
         try:
             if os.path.exists(denoised_path):
@@ -187,17 +228,10 @@ def transcribe_video(
             pass
 
     if segments and len(segments) > 0:
-        emit_progress("done", {"segments": len(segments)})
-        return [
-            {
-                "id": str(idx + 1),
-                "startTime": seg["startTime"],
-                "endTime": seg["endTime"],
-                "text": seg["text"],
-                "translation": "",
-            }
-            for idx, seg in enumerate(segments)
-        ]
+        emit_progress("done", {"segments": len(segments), "speakers": len(speakers)})
+        if return_meta:
+            return {"segments": segments, "speakers": speakers}
+        return segments
 
     detail = " | ".join(engine_errors) if engine_errors else f"engines={engines}"
     raise RuntimeError(f"Không có engine ASR nào thành công. Chi tiết: {detail}")

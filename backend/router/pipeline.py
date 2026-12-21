@@ -27,6 +27,7 @@ from router.export import (
 from service.media_service import probe_media_file
 from service.setting import load_transcript_settings
 from service.vieneu_tts import cancel_tts_op, generate_tts_batch_sync, normalize_voice_id
+from service.voice_resolve import is_vieneu_voice as _is_vieneu_voice, resolve_segment_voice
 
 logger = logging.getLogger("router_pipeline")
 
@@ -50,6 +51,8 @@ class PipelineRequest(BaseModel):
     targetLang: Optional[str] = "vi"
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     initialSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    enableDiarization: Optional[bool] = None
+    numSpeakers: Optional[int] = None
 
     # 2. Translate
     preset: Optional[str] = None
@@ -64,6 +67,10 @@ class PipelineRequest(BaseModel):
     # 3. TTS
     voiceId: Optional[str] = None
     voice: Optional[str] = None
+    voiceAssignMode: Optional[str] = None
+    defaultMaleVoice: Optional[str] = None
+    defaultFemaleVoice: Optional[str] = None
+    speakerVoiceMap: Optional[Dict[str, str]] = None
     ttsSpeed: Optional[float] = 1.0
     ttsDir: Optional[str] = None
 
@@ -171,6 +178,9 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
     _update_pipeline_status(op_id, "init", "Khởi tạo tác vụ lồng tiếng...", 5)
 
     segments: List[Dict[str, Any]] = []
+    speakers: List[Dict[str, Any]] = [
+        dict(s) for s in (req.get("speakers") or []) if isinstance(s, dict) and s.get("id")
+    ]
     used_vieneu = False
 
     def _pipe_log(msg: str) -> None:
@@ -188,15 +198,29 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
     try:
         # STAGE 1: Transcribe
         initial_segments = req.get("initialSegments") or []
+        enable_diar = req.get("enableDiarization")
+        if enable_diar is None:
+            enable_diar = bool(settings.get("diarizationEnabled"))
+        num_speakers = req.get("numSpeakers")
+        if num_speakers is None:
+            num_speakers = settings.get("diarizationNumSpeakers")
+
         if initial_segments and isinstance(initial_segments, list):
             for idx, s in enumerate(initial_segments):
-                segments.append({
+                seg_obj: Dict[str, Any] = {
                     "id": str(s.get("id") or (idx + 1)),
                     "startTime": float(s.get("startTime", 0.0)),
                     "endTime": float(s.get("endTime", 0.0)),
                     "text": str(s.get("text", "")).strip(),
                     "translation": str(s.get("translation", "")).strip(),
-                })
+                }
+                if s.get("speakerId") is not None:
+                    seg_obj["speakerId"] = s.get("speakerId")
+                if s.get("speakerMixed") is not None:
+                    seg_obj["speakerMixed"] = bool(s.get("speakerMixed"))
+                if s.get("voiceId"):
+                    seg_obj["voiceId"] = s.get("voiceId")
+                segments.append(seg_obj)
         else:
             transcribe_engine = (req.get("transcribeEngine") or settings.get("transcribeEngine") or "capcut").lower().strip()
             source_lang = req.get("sourceLang") or settings.get("translateSourceLang") or "auto"
@@ -210,23 +234,38 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     "sourceLang": source_lang,
                     "transcribeEngine": transcribe_engine,
                     "videoSegments": req.get("videoSegments") or [],
+                    "enableDiarization": bool(enable_diar),
+                    "numSpeakers": num_speakers,
+                    "returnMeta": True,
                     "opId": op_id,
                 },
                 settings=settings,
                 on_log=_pipe_log,
                 on_event=_pipe_event,
             )
-            segments = [
-                {
+            if isinstance(raw_transcribe, dict):
+                raw_items = raw_transcribe.get("segments") or []
+                if not speakers and raw_transcribe.get("speakers"):
+                    speakers = [dict(s) for s in raw_transcribe["speakers"] if isinstance(s, dict)]
+            else:
+                raw_items = raw_transcribe or []
+
+            segments = []
+            for idx, item in enumerate(raw_items):
+                if not isinstance(item, dict):
+                    continue
+                seg_obj = {
                     "id": str(item.get("id") or (idx + 1)),
                     "startTime": float(item.get("startTime", 0.0)),
                     "endTime": float(item.get("endTime", 0.0)),
                     "text": str(item.get("text", "")).strip(),
                     "translation": str(item.get("translation", "")).strip(),
                 }
-                for idx, item in enumerate(raw_transcribe or [])
-                if isinstance(item, dict)
-            ]
+                if item.get("speakerId") is not None:
+                    seg_obj["speakerId"] = item.get("speakerId")
+                if item.get("speakerMixed") is not None:
+                    seg_obj["speakerMixed"] = bool(item.get("speakerMixed"))
+                segments.append(seg_obj)
             if not segments:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -262,7 +301,7 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
             "parallelJobs": parallel_jobs,
             "glossary": req.get("glossary") or [],
             "bible": req.get("bible"),
-            "speakers": req.get("speakers") or [],
+            "speakers": speakers,
             "videoPath": norm_video_path,
             "opId": op_id,
         }
@@ -288,62 +327,92 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                 seg["subtitleText"] = trans
                 seg["dubbingText"] = (dubbing_map.get(sid) if isinstance(dubbing_map, dict) else None) or trans
 
-        # STAGE 3: TTS (VieNeu local GPU OR PaselSub built-in TTS engines)
+        # STAGE 3: TTS (VieNeu local GPU and/or PaselSub built-in TTS engines, per-speaker aware)
         raw_voice = req.get("voiceId") or req.get("voice") or settings.get("defaultTtsVoice") or settings.get("ttsVoice") or "bv:vi_female_huong"
+        voice_assign_mode = str(req.get("voiceAssignMode") or settings.get("voiceAssignMode") or "single").lower()
+        use_speaker_mode = voice_assign_mode == "speaker" or bool(speakers)
+        default_male_voice = req.get("defaultMaleVoice") or settings.get("defaultMaleVoice")
+        default_female_voice = req.get("defaultFemaleVoice") or settings.get("defaultFemaleVoice")
+        speaker_voice_map = req.get("speakerVoiceMap") or {}
+        speakers_by_id = {str(s["id"]): s for s in speakers if isinstance(s, dict) and s.get("id")}
         tts_speed = float(req.get("ttsSpeed") or settings.get("defaultTtsSpeed") or 1.0)
-        _update_pipeline_status(op_id, "tts", f"Đang tổng hợp giọng nói ({raw_voice})...", 55)
+        voice_id = raw_voice
 
-        if _is_vieneu_voice(raw_voice):
+        total_segs = len(segments)
+        vieneu_items: List[Dict[str, Any]] = []
+        builtin_items: List[tuple[Dict[str, Any], str]] = []
+        for idx, seg in enumerate(segments):
+            sid = str(seg.get("id") or (idx + 1))
+            resolved_voice = resolve_segment_voice(
+                seg,
+                speakers_by_id,
+                default_voice=raw_voice,
+                default_male_voice=default_male_voice,
+                default_female_voice=default_female_voice,
+                speaker_voice_map=speaker_voice_map,
+                use_speaker_mode=use_speaker_mode,
+            )
+            seg["resolvedVoiceId"] = resolved_voice
+            spoken = str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or "."
+            if _is_vieneu_voice(resolved_voice):
+                vieneu_items.append(
+                    {
+                        "id": sid,
+                        "text": spoken,
+                        "voiceId": normalize_voice_id(resolved_voice, "Ngọc Huyền"),
+                        "destPath": os.path.normpath(os.path.join(tts_dir, f"tts_{sid}.wav")),
+                        "speed": tts_speed,
+                        "startTime": float(seg.get("startTime", 0.0)),
+                        "endTime": float(seg.get("endTime", 0.0)),
+                    }
+                )
+            else:
+                builtin_items.append((seg, resolved_voice))
+
+        distinct_voices = len({seg.get("resolvedVoiceId") for seg in segments if seg.get("resolvedVoiceId")})
+        tts_label = f"{distinct_voices} giọng theo nhân vật" if distinct_voices > 1 else raw_voice
+        _update_pipeline_status(op_id, "tts", f"Đang tổng hợp giọng nói ({tts_label})...", 55)
+
+        done_tts = 0
+        if vieneu_items:
             used_vieneu = True
             if op_id in ACTIVE_PIPELINES:
                 ACTIVE_PIPELINES[op_id]["ttsEngine"] = "vieneu"
-            voice_id = normalize_voice_id(raw_voice, "Ngọc Huyền")
-            tts_items = [
-                {
-                    "id": str(seg.get("id") or (idx + 1)),
-                    "text": str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or ".",
-                    "voiceId": voice_id,
-                    "destPath": os.path.normpath(os.path.join(tts_dir, f"tts_{seg.get('id') or (idx + 1)}.wav")),
-                    "speed": tts_speed,
-                    "startTime": float(seg.get("startTime", 0.0)),
-                    "endTime": float(seg.get("endTime", 0.0)),
-                }
-                for idx, seg in enumerate(segments)
-            ]
-            tts_res = await asyncio.to_thread(generate_tts_batch_sync, items=tts_items, op_id=op_id, language=target_lang)
+            tts_res = await asyncio.to_thread(generate_tts_batch_sync, items=vieneu_items, op_id=op_id, language=target_lang)
             res_map = {str(r.get("id")): r for r in (tts_res.get("results") or []) if isinstance(r, dict)}
             for seg in segments:
                 r = res_map.get(str(seg.get("id")))
                 if r and r.get("success"):
                     seg["audioPath"] = r.get("outputPath")
                     seg["audioDuration"] = float(r.get("durationSeconds") or 0.0)
-        else:
-            if op_id in ACTIVE_PIPELINES:
+            done_tts += len(vieneu_items)
+
+        if builtin_items:
+            if op_id in ACTIVE_PIPELINES and not used_vieneu:
                 ACTIVE_PIPELINES[op_id]["ttsEngine"] = "builtin"
-            voice_id = raw_voice
-            total_segs = len(segments)
-            for idx, seg in enumerate(segments):
-                sid = str(seg.get("id") or (idx + 1))
+            for seg, seg_voice in builtin_items:
+                sid = str(seg.get("id"))
                 spoken = str(seg.get("dubbingText") or seg.get("translation") or seg.get("text") or ".").strip() or "."
                 dest_mp3 = os.path.normpath(os.path.join(tts_dir, f"tts_{sid}.mp3"))
                 try:
                     await run_action(
                         action="generate-tts",
-                        data={"text": spoken, "voiceId": voice_id, "outputPath": dest_mp3, "speed": tts_speed, "opId": op_id},
+                        data={"text": spoken, "voiceId": seg_voice, "outputPath": dest_mp3, "speed": tts_speed, "opId": op_id},
                         settings=settings,
                     )
                     if os.path.exists(dest_mp3) and os.path.getsize(dest_mp3) > 44:
                         seg["audioPath"] = dest_mp3
                 except Exception as exc:
-                    logger.warning("[Pipeline %s] TTS failed for segment %s: %s", op_id, sid, exc)
+                    logger.warning("[Pipeline %s] TTS failed for segment %s (%s): %s", op_id, sid, seg_voice, exc)
+                done_tts += 1
                 if total_segs > 0:
                     try:
                         await ws_manager.broadcast_op_progress(
                             "tts-batch",
                             op_id,
-                            done=idx + 1,
+                            done=done_tts,
                             total=total_segs,
-                            pct=round(((idx + 1) / total_segs) * 100.0, 1),
+                            pct=round((done_tts / total_segs) * 100.0, 1),
                             stage="tts",
                         )
                     except Exception:
@@ -383,6 +452,7 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                 "segmentsCount": len(segments),
                 "timingPlan": timing_plan,
                 "segments": segments,
+                "speakers": speakers,
                 "cancelled": False,
             }
 
@@ -442,6 +512,7 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
             "segmentsCount": len(segments),
             "timingPlan": timing_plan,
             "segments": segments,
+            "speakers": speakers,
             "cancelled": False,
         }
     except ActionCancelledError:
