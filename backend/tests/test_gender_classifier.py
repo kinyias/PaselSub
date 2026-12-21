@@ -15,7 +15,9 @@ if BACKEND_DIR not in sys.path:
 from engine.diarization.gender_classifier import (
     DEFAULT_GENDER_THRESHOLD,
     FALLBACK_GENDER_THRESHOLD,
+    aggregate_cluster_gender_from_segments,
     aggregate_gender_votes,
+    classify_all_segments_gender,
     classify_unassigned_segments,
     softmax_2d,
     split_windows,
@@ -83,6 +85,42 @@ class TestGenderClassifier(unittest.TestCase):
         self.assertEqual(updated[1]["gender"], "nữ")   # unassigned speaker got gender
         self.assertGreater(updated[1]["genderConfidence"], 0.55)
         self.assertEqual(updated[2]["gender"], "nữ")   # short segment with unknown gender got padded & classified
+
+    def test_step1_gender_only_preserves_locked_and_stores_probs(self) -> None:
+        from unittest.mock import patch
+
+        class _FakeSession:
+            def run(self, _out_names, _inputs):
+                return [np.array([[1.2, -0.5]], dtype=np.float32)]  # strongly male
+
+        audio = np.zeros(16000 * 6, dtype=np.float32)
+        segments = [
+            {"id": "1", "startTime": 0.0, "endTime": 2.0, "gender": "nữ", "genderLocked": True},
+            {"id": "2", "startTime": 2.5, "endTime": 5.0},
+        ]
+        with patch(
+            "engine.diarization.gender_classifier._get_session",
+            return_value=(_FakeSession(), "input_values", "logits"),
+        ):
+            updated, count = classify_all_segments_gender(audio, segments, model_path="dummy.onnx")
+
+        self.assertEqual(count, 1)
+        self.assertEqual(updated[0]["gender"], "nữ")  # locked preserved
+        self.assertEqual(updated[1]["gender"], "nam")
+        self.assertGreater(updated[1]["pMale"], 0.8)
+        self.assertLess(updated[1]["pFemale"], 0.2)
+
+    def test_step2_reuses_step1_cached_probabilities_per_cluster(self) -> None:
+        segments = [
+            {"id": "1", "startTime": 0.0, "endTime": 0.5, "speakerId": "spk_1", "speakerMixed": False, "pMale": 0.2, "pFemale": 0.8},
+            {"id": "2", "startTime": 1.0, "endTime": 5.0, "speakerId": "spk_1", "speakerMixed": False, "pMale": 0.92, "pFemale": 0.08},
+            {"id": "3", "startTime": 6.0, "endTime": 8.0, "speakerId": "spk_2", "speakerMixed": False},  # no cached probs
+        ]
+        reused = aggregate_cluster_gender_from_segments(segments, ["spk_1", "spk_2"], threshold=0.70)
+        self.assertIn("spk_1", reused)
+        self.assertNotIn("spk_2", reused)
+        self.assertEqual(reused["spk_1"]["gender"], "nam")
+        self.assertGreater(reused["spk_1"]["confidence"], 0.80)
 
 
 if __name__ == "__main__":
