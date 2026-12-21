@@ -28,7 +28,11 @@ def transcribe_video(
     transcribe_engine = data.get("transcribeEngine") or "auto"
     video_segments = data.get("videoSegments")
     op_id = data.get("opId")
-    enable_diarization = bool(data.get("enableDiarization"))
+    raw_mode = str(data.get("analysisMode") or "").strip().lower()
+    if raw_mode in ("off", "gender", "diarize"):
+        analysis_mode = raw_mode
+    else:
+        analysis_mode = "diarize" if bool(data.get("enableDiarization")) else "off"
     return_meta = bool(data.get("returnMeta") or data.get("includeSpeakers"))
 
     if not video_path or not os.path.isfile(str(video_path)):
@@ -194,15 +198,21 @@ def transcribe_video(
                 }
                 for idx, seg in enumerate(segments)
             ]
-            if enable_diarization:
+            if analysis_mode in ("gender", "diarize"):
                 try:
                     from .diarize import diarize_video
 
-                    emit_progress("diarize", {"engine": "sherpa-onnx"})
-                    send_log("[Transcribe] Đang tách người nói & phân biệt Nam/Nữ...")
+                    emit_progress("diarize", {"engine": "ecapa-tdnn" if analysis_mode == "gender" else "sherpa-onnx"})
+                    step_msg = (
+                        "[Transcribe] Đang phân biệt Nam/Nữ (Bước 1)..."
+                        if analysis_mode == "gender"
+                        else "[Transcribe] Đang tách người nói & phân biệt Nam/Nữ (Bước 2)..."
+                    )
+                    send_log(step_msg)
                     diar_res = diarize_video(
                         {
                             "videoPath": str(video_path),
+                            "mode": analysis_mode,
                             "segments": out_segments,
                             "numSpeakers": data.get("numSpeakers"),
                             "threshold": data.get("threshold"),
@@ -217,7 +227,7 @@ def transcribe_video(
                         out_segments = diar_res.get("segments") or out_segments
                         speakers = diar_res.get("speakers") or []
                 except Exception as exc:
-                    send_log(f"[Transcribe] ⚠ Bỏ qua tách người nói (không ảnh hưởng phụ đề): {exc}")
+                    send_log(f"[Transcribe] ⚠ Bỏ qua phân tích giọng (không ảnh hưởng phụ đề): {exc}")
             segments = out_segments
     finally:
         try:

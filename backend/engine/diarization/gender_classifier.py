@@ -285,5 +285,80 @@ def classify_unassigned_segments(
         if pred.get("gender"):
             seg["gender"] = pred["gender"]
             seg["genderConfidence"] = pred["confidence"]
+            seg["pMale"] = pred["pMale"]
+            seg["pFemale"] = pred["pFemale"]
             assigned_count += 1
     return out, assigned_count
+
+
+def classify_all_segments_gender(
+    audio_16k: np.ndarray,
+    segments: list[dict[str, Any]],
+    model_path: str,
+    threshold: float = FALLBACK_GENDER_THRESHOLD,
+) -> tuple[list[dict[str, Any]], int]:
+    """Step 1 (gender-only): classify every segment directly with ECAPA-TDNN q8 v2.
+
+    Preserves segments where `genderLocked` is True. Stores `pMale` and `pFemale`
+    so an optional Step 2 (diarization) can aggregate cluster gender without re-running ONNX.
+    """
+    if audio_16k is None or audio_16k.size == 0 or not segments:
+        return [dict(s) for s in segments], 0
+
+    bundle = _get_session(model_path)
+    out = [dict(s) for s in segments]
+    classified = 0
+    for seg in out:
+        if seg.get("genderLocked") and seg.get("gender"):
+            continue
+        pred = classify_segment_gender(
+            audio_16k=audio_16k,
+            start_time=float(seg.get("startTime", 0.0)),
+            end_time=float(seg.get("endTime", 0.0)),
+            model_path=model_path,
+            threshold=threshold,
+            session_bundle=bundle,
+        )
+        if pred.get("gender"):
+            seg["gender"] = pred["gender"]
+            seg["genderConfidence"] = pred["confidence"]
+            seg["pMale"] = pred["pMale"]
+            seg["pFemale"] = pred["pFemale"]
+            classified += 1
+    return out, classified
+
+
+def aggregate_cluster_gender_from_segments(
+    segments: list[dict[str, Any]],
+    speaker_ids: list[str],
+    threshold: float = DEFAULT_GENDER_THRESHOLD,
+) -> dict[str, dict[str, Any]]:
+    """Aggregate cached Step 1 `(pMale, pFemale)` per speaker cluster without re-running ONNX.
+
+    Only returns speakers that have cached probabilities on at least one valid segment.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for sid in speaker_ids:
+        clean_votes: list[tuple[float, float, float]] = []
+        fallback_votes: list[tuple[float, float, float]] = []
+        for seg in segments:
+            if seg.get("speakerId") != sid:
+                continue
+            pm = seg.get("pMale")
+            pf = seg.get("pFemale")
+            if not isinstance(pm, (int, float)) or not isinstance(pf, (int, float)):
+                continue
+            if pm <= 0 and pf <= 0:
+                continue
+            dur = max(0.0, float(seg.get("endTime", 0.0)) - float(seg.get("startTime", 0.0)))
+            if dur <= 0:
+                continue
+            entry = (float(pm), float(pf), min(dur, MAX_WINDOW_SEC))
+            if not seg.get("speakerMixed") and dur >= MIN_CLEAN_SEC:
+                clean_votes.append(entry)
+            else:
+                fallback_votes.append(entry)
+        chosen = clean_votes if clean_votes else fallback_votes
+        if chosen:
+            results[sid] = aggregate_gender_votes(chosen, threshold=threshold)
+    return results

@@ -51,6 +51,7 @@ class PipelineRequest(BaseModel):
     targetLang: Optional[str] = "vi"
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     initialSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    analysisMode: Optional[str] = None  # "off" | "gender" | "diarize"
     enableDiarization: Optional[bool] = None
     numSpeakers: Optional[int] = None
 
@@ -198,9 +199,14 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
     try:
         # STAGE 1: Transcribe
         initial_segments = req.get("initialSegments") or []
-        enable_diar = req.get("enableDiarization")
-        if enable_diar is None:
-            enable_diar = bool(settings.get("diarizationEnabled"))
+        raw_mode = str(req.get("analysisMode") or settings.get("voiceAnalysisMode") or "").strip().lower()
+        if raw_mode in ("off", "gender", "diarize"):
+            analysis_mode = raw_mode
+        else:
+            enable_diar = req.get("enableDiarization")
+            if enable_diar is None:
+                enable_diar = bool(settings.get("diarizationEnabled"))
+            analysis_mode = "diarize" if enable_diar else "off"
         num_speakers = req.get("numSpeakers")
         if num_speakers is None:
             num_speakers = settings.get("diarizationNumSpeakers")
@@ -238,7 +244,8 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     "sourceLang": source_lang,
                     "transcribeEngine": transcribe_engine,
                     "videoSegments": req.get("videoSegments") or [],
-                    "enableDiarization": bool(enable_diar),
+                    "analysisMode": analysis_mode,
+                    "enableDiarization": analysis_mode == "diarize",
                     "numSpeakers": num_speakers,
                     "returnMeta": True,
                     "opId": op_id,
@@ -338,7 +345,8 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
         # STAGE 3: TTS (VieNeu local GPU and/or PaselSub built-in TTS engines, per-speaker aware)
         raw_voice = req.get("voiceId") or req.get("voice") or settings.get("defaultTtsVoice") or settings.get("ttsVoice") or "bv:vi_female_huong"
         voice_assign_mode = str(req.get("voiceAssignMode") or settings.get("voiceAssignMode") or "single").lower()
-        use_speaker_mode = voice_assign_mode == "speaker" or bool(speakers)
+        has_segment_gender = any(seg.get("gender") for seg in segments)
+        use_speaker_mode = voice_assign_mode == "speaker" or bool(speakers) or has_segment_gender
         default_male_voice = req.get("defaultMaleVoice") or settings.get("defaultMaleVoice")
         default_female_voice = req.get("defaultFemaleVoice") or settings.get("defaultFemaleVoice")
         speaker_voice_map = req.get("speakerVoiceMap") or {}

@@ -28,6 +28,7 @@ router = APIRouter(prefix="/api/diarization", tags=["diarization"])
 class DownloadModelsRequest(BaseModel):
     opId: Optional[str] = None
     force: Optional[bool] = False
+    scope: Optional[str] = "all"  # "gender" (Step 1) | "all" (Step 1 + Step 2)
 
     class Config:
         extra = "allow"
@@ -36,6 +37,7 @@ class DownloadModelsRequest(BaseModel):
 class AnalyzeRequest(BaseModel):
     videoPath: Optional[str] = None
     audioPath: Optional[str] = None
+    mode: Optional[str] = "diarize"  # "gender" (Step 1) | "diarize" (Step 1 + Step 2)
     segments: List[Dict[str, Any]] = Field(default_factory=list)
     existingSpeakers: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
@@ -71,6 +73,7 @@ async def api_download_models(payload: Optional[Union[DownloadModelsRequest, Dic
     )
     op_id = str(req.get("opId") or f"diar_dl_{uuid.uuid4().hex[:10]}")
     force = bool(req.get("force", False))
+    scope = str(req.get("scope") or "all").strip().lower()
     settings = load_transcript_settings()
 
     def _on_progress(event: Dict[str, Any]) -> None:
@@ -87,6 +90,7 @@ async def api_download_models(payload: Optional[Union[DownloadModelsRequest, Dic
             force,
             _on_progress,
             _on_log,
+            scope,
         )
         return {"success": True, "opId": op_id, "status": st}
     except Exception as exc:
@@ -114,6 +118,10 @@ async def api_analyze_speakers(req_payload: Union[AnalyzeRequest, Dict[str, Any]
     if not segments:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chưa có phụ đề để phân tích người nói.")
 
+    mode = str(req.get("mode") or "diarize").strip().lower()
+    if mode not in ("gender", "diarize"):
+        mode = "diarize"
+
     settings = load_transcript_settings()
     st = get_diarization_status(settings)
     if not st["packages"].get("numpy") or not st["packages"].get("onnxruntime"):
@@ -122,11 +130,15 @@ async def api_analyze_speakers(req_payload: Union[AnalyzeRequest, Dict[str, Any]
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Thiếu thư viện Python: {', '.join(missing)}.",
         )
-    gender_ready = any(m["id"] == "gender" and m["downloaded"] for m in st.get("models", []))
-    if not gender_ready:
+    if not st.get("genderReady"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Chưa tải model ECAPA-TDNN phân biệt Nam/Nữ. Mở Cài đặt để tải model.",
+            detail="Chưa tải model ECAPA-TDNN phân biệt Nam/Nữ (~16 MB). Mở Cài đặt để tải.",
+        )
+    if mode == "diarize" and not st.get("diarizeReady"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Chưa tải đủ model phân vai (sherpa-onnx). Hãy tải gói đầy đủ trong Cài đặt hoặc dùng chế độ chỉ phân Nam/Nữ.",
         )
 
     op_id = str(req.get("opId") or f"diarize_{uuid.uuid4().hex[:10]}")
@@ -139,11 +151,12 @@ async def api_analyze_speakers(req_payload: Union[AnalyzeRequest, Dict[str, Any]
     async def _on_log(msg: str) -> None:
         await ws_manager.broadcast_log(op_id, msg)
 
-    await ws_manager.broadcast_log(op_id, f"[Diarization] Bắt đầu phân tích giọng nói cho {len(segments)} câu...")
+    label = "phân biệt Nam/Nữ (Bước 1)" if mode == "gender" else "tách nhân vật & Nam/Nữ (Bước 2)"
+    await ws_manager.broadcast_log(op_id, f"[Diarization] Bắt đầu {label} cho {len(segments)} câu...")
     try:
         result = await run_action(
             action="diarize-video",
-            data={**req, "opId": op_id},
+            data={**req, "mode": mode, "opId": op_id},
             settings=settings,
             on_event=_on_event,
             on_log=_on_log,

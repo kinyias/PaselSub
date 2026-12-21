@@ -139,8 +139,20 @@ def get_diarization_status(settings: Optional[Dict[str, Any]] = None) -> Dict[st
             }
         )
 
+    gender_model_info = next((m for m in models_info if m["id"] == "gender"), None)
+    gender_ready = bool(
+        packages.get("numpy")
+        and packages.get("onnxruntime")
+        and gender_model_info
+        and gender_model_info["downloaded"]
+    )
+    gender_expected = int(gender_model_info["expectedSizeBytes"]) if gender_model_info else 16_057_697
+    diarize_ready = runtime_ready and all_downloaded
+
     return {
-        "ready": runtime_ready and all_downloaded,
+        "ready": diarize_ready,
+        "diarizeReady": diarize_ready,
+        "genderReady": gender_ready,
         "runtimeReady": runtime_ready,
         "modelsReady": all_downloaded,
         "packages": packages,
@@ -148,6 +160,7 @@ def get_diarization_status(settings: Optional[Dict[str, Any]] = None) -> Dict[st
         "models": models_info,
         "totalSizeBytes": total_size,
         "expectedTotalBytes": expected_total,
+        "genderExpectedBytes": gender_expected,
         "downloading": _DOWNLOAD_LOCK.locked(),
     }
 
@@ -221,8 +234,9 @@ def download_diarization_models(
     force: bool = False,
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_log: Optional[Callable[[str], None]] = None,
+    scope: str = "all",
 ) -> Dict[str, Any]:
-    """Download all missing diarization & gender ONNX models atomically."""
+    """Download missing ONNX models atomically (`scope="gender"` for Step 1 or `"all"` for Step 1+2)."""
     if not _DOWNLOAD_LOCK.acquire(blocking=False):
         raise RuntimeError("Đang có tác vụ tải model khác đang chạy.")
 
@@ -232,6 +246,12 @@ def download_diarization_models(
 
     base_dir = get_diarization_models_dir(settings)
     os.makedirs(base_dir, exist_ok=True)
+    clean_scope = str(scope or "all").strip().lower()
+    target_manifest = (
+        [e for e in MODEL_MANIFEST if e["id"] == "gender"]
+        if clean_scope == "gender"
+        else list(MODEL_MANIFEST)
+    )
 
     def log(msg: str) -> None:
         logger.info(msg)
@@ -245,11 +265,11 @@ def download_diarization_models(
     try:
         to_fetch = [
             entry
-            for entry in MODEL_MANIFEST
+            for entry in target_manifest
             if force or _resolve_model_file(base_dir, entry) is None
         ]
         if not to_fetch:
-            log("[Diarization] Tất cả 3 model ONNX đã sẵn sàng.")
+            log("[Diarization] Các model ONNX cần thiết đã sẵn sàng.")
             return get_diarization_status(settings)
 
         grand_total = sum(int(e.get("expectedSizeBytes") or 1) for e in to_fetch)

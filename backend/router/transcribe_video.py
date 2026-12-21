@@ -32,6 +32,7 @@ class TranscribeRequest(BaseModel):
     transcribeEngine: Optional[str] = "auto"
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     opId: Optional[str] = None
+    analysisMode: Optional[str] = None  # "off" | "gender" | "diarize"
     enableDiarization: Optional[bool] = False
     numSpeakers: Optional[int] = None
     threshold: Optional[float] = None
@@ -81,7 +82,8 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
 
     engine = (req.get("transcribeEngine") or "capcut").lower().strip()
     op_id = req.get("opId") or f"transcribe_{uuid.uuid4().hex[:12]}"
-    enable_diar = bool(req.get("enableDiarization"))
+    raw_mode = str(req.get("analysisMode") or "").strip().lower()
+    analysis_mode = raw_mode if raw_mode in ("off", "gender", "diarize") else ("diarize" if bool(req.get("enableDiarization")) else "off")
     return_meta = bool(req.get("returnMeta"))
     data = {
         "videoPath": video_path,
@@ -89,10 +91,11 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
         "sourceLang": req.get("sourceLang", "auto"),
         "transcribeEngine": engine,
         "videoSegments": req.get("videoSegments") or [],
-        "enableDiarization": enable_diar,
+        "analysisMode": analysis_mode,
+        "enableDiarization": analysis_mode == "diarize",
         "numSpeakers": req.get("numSpeakers"),
         "threshold": req.get("threshold"),
-        "returnMeta": return_meta or enable_diar,
+        "returnMeta": return_meta or analysis_mode != "off",
         "opId": op_id,
     }
 
@@ -154,6 +157,10 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
                 seg_out["gender"] = item.get("gender")
             if item.get("genderConfidence") is not None:
                 seg_out["genderConfidence"] = item.get("genderConfidence")
+            if item.get("pMale") is not None:
+                seg_out["pMale"] = item.get("pMale")
+            if item.get("pFemale") is not None:
+                seg_out["pFemale"] = item.get("pFemale")
             res_segments.append(seg_out)
 
         await ws_manager.broadcast_log(op_id, f"[Transcribe] Hoàn tất nhận dạng: {len(res_segments)} câu phụ đề.")
