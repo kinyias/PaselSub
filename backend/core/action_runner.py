@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 from engine.actions import (
     compute_timing_plan,
     condense_lines,
+    diarize_video,
     export_video,
     fetch_translate_models,
     generate_tts as action_generate_tts,
@@ -107,6 +108,8 @@ def _dispatch_sync(
 
     if action == "transcribe-video":
         return transcribe_video(data, settings, log_fn=_emit_log, event_fn=_event)
+    if action == "diarize-video":
+        return diarize_video(data, settings, log_fn=_emit_log, event_fn=_event)
     if action == "translate-segments":
         return translate_segments(data, settings, log_fn=_emit_log, event_fn=_event)
     if action == "fetch-translate-models":
