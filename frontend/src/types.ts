@@ -59,6 +59,7 @@ export interface TempStorageInfo {
 }
 
 export type SpeakerGender = 'nam' | 'nữ' | null;
+export type VoiceAnalysisMode = 'off' | 'gender' | 'diarize';
 
 export interface SpeakerProfile {
   id: string;
@@ -85,6 +86,8 @@ export interface DiarizationModelInfo {
 
 export interface DiarizationStatus {
   ready: boolean;
+  diarizeReady?: boolean;
+  genderReady?: boolean;
   runtimeReady: boolean;
   modelsReady: boolean;
   packages: Record<string, boolean>;
@@ -92,6 +95,7 @@ export interface DiarizationStatus {
   models: DiarizationModelInfo[];
   totalSizeBytes: number;
   expectedTotalBytes: number;
+  genderExpectedBytes?: number;
   downloading: boolean;
 }
 
@@ -114,6 +118,9 @@ export interface Segment {
   speakerMixed?: boolean;
   gender?: SpeakerGender;
   genderConfidence?: number | null;
+  genderLocked?: boolean;
+  pMale?: number | null;
+  pFemale?: number | null;
   voiceId?: string | null;
   fontFamily?: string;
   fontSize?: number;
@@ -215,6 +222,7 @@ export interface AppSettings {
   providerModelsMap?: Record<string, Array<{ value: string; label: string }>>;
   transcribeEngine?: string;
   capcutTdid?: string;
+  voiceAnalysisMode?: VoiceAnalysisMode;
   diarizationEnabled?: boolean;
   diarizationNumSpeakers?: number;
   diarizationThreshold?: number;

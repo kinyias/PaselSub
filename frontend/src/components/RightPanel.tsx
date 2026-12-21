@@ -20,7 +20,7 @@ interface RightPanelProps {
   defaultVoiceId?: string;
   busyAnalyzingSpeakers?: boolean;
   hasVideo?: boolean;
-  onAnalyzeSpeakers?: () => void;
+  onAnalyzeSpeakers?: (mode: 'gender' | 'diarize') => void;
   onOpenSettings?: () => void;
   onUpdateSpeaker?: (id: string, patch: Partial<SpeakerProfile>) => void;
   onMergeSpeakers?: (sourceId: string, targetId: string) => void;
@@ -674,6 +674,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                               onClick={() =>
                                 onUpdateSegment(seg.id, {
                                   gender: seg.gender === 'nam' ? 'nữ' : 'nam',
+                                  genderLocked: true,
                                 })
                               }
                               title={
@@ -831,7 +832,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           defaultVoiceId={defaultVoiceId}
           busyAnalyzing={busyAnalyzingSpeakers}
           hasVideo={hasVideo}
-          onAnalyzeSpeakers={() => onAnalyzeSpeakers?.()}
+          onAnalyzeSpeakers={(mode) => onAnalyzeSpeakers?.(mode)}
           onOpenSettings={() => onOpenSettings?.()}
           onUpdateSpeaker={(id, patch) => onUpdateSpeaker?.(id, patch)}
           onMergeSpeakers={(src, dst) => onMergeSpeakers?.(src, dst)}

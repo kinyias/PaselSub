@@ -9,7 +9,7 @@ interface SettingsModalProps {
   voices?: VoiceItem[];
   diarizationStatus?: DiarizationStatus | null;
   diarizationDownload?: { active: boolean; pct: number; message: string } | null;
-  onDownloadDiarizationModels?: () => void;
+  onDownloadDiarizationModels?: (scope?: 'gender' | 'all') => void;
   onDeleteDiarizationModels?: () => void;
   onRefreshDiarizationStatus?: () => void;
   onPickGenderVoice?: (gender: 'male' | 'female') => void;
@@ -427,13 +427,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                   <span
-                    className={`settings-diar-status${diarizationStatus?.ready ? ' is-ready' : ''}`}
+                    className={`settings-diar-status${diarizationStatus?.ready || diarizationStatus?.genderReady ? ' is-ready' : ''}`}
                   >
                     {diarizationStatus?.ready
-                      ? `Sẵn sàng (${formatBytes(diarizationStatus.totalSizeBytes)})`
-                      : diarizationStatus
-                        ? 'Chưa tải đủ model'
-                        : 'Đang kiểm tra…'}
+                      ? `Đầy đủ (${formatBytes(diarizationStatus.totalSizeBytes)})`
+                      : diarizationStatus?.genderReady
+                        ? `Bước 1 sẵn sàng (${formatBytes(diarizationStatus.totalSizeBytes)})`
+                        : diarizationStatus
+                          ? 'Chưa tải model'
+                          : 'Đang kiểm tra…'}
                   </span>
                 </div>
 
@@ -484,20 +486,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!diarizationStatus?.genderReady && (
+                    <button
+                      type="button"
+                      className="btn--primary"
+                      style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
+                      disabled={Boolean(diarizationDownload?.active)}
+                      onClick={() => onDownloadDiarizationModels?.('gender')}
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                        download
+                      </span>
+                      Bước 1: Nam/Nữ (~{formatBytes(diarizationStatus?.genderExpectedBytes || 16_057_697)})
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn--primary"
-                    style={{ height: 30, fontSize: 11.5, padding: '0 12px' }}
+                    className={diarizationStatus?.genderReady ? 'btn--primary' : 'btn-sec'}
+                    style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
                     disabled={Boolean(diarizationDownload?.active) || Boolean(diarizationStatus?.modelsReady)}
-                    onClick={onDownloadDiarizationModels}
+                    onClick={() => onDownloadDiarizationModels?.('all')}
                   >
                     <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
                       download
                     </span>
                     {diarizationStatus?.modelsReady
-                      ? 'Đã tải đủ model'
-                      : `Tải model (~${formatBytes(diarizationStatus?.expectedTotalBytes || 62_609_903)})`}
+                      ? 'Đã tải đủ 3 model'
+                      : diarizationStatus?.genderReady
+                        ? `Bước 2: Tải thêm Phân vai (~${formatBytes(Math.max(1, (diarizationStatus?.expectedTotalBytes || 62_609_903) - (diarizationStatus?.genderExpectedBytes || 16_057_697)))})`
+                        : `Tải đầy đủ (~${formatBytes(diarizationStatus?.expectedTotalBytes || 62_609_903)})`}
                   </button>
                   {diarizationStatus && diarizationStatus.totalSizeBytes > 0 && (
                     <button

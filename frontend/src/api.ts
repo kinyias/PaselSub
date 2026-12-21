@@ -142,6 +142,7 @@ export const api = {
     targetLang: string;
     transcribeEngine: string;
     opId: string;
+    analysisMode?: 'off' | 'gender' | 'diarize';
     enableDiarization?: boolean;
     numSpeakers?: number;
     threshold?: number;
@@ -154,10 +155,10 @@ export const api = {
 
   // Speaker Diarization & Gender Classification
   getDiarizationStatus: () => reqJson<DiarizationStatus>('/api/diarization/status'),
-  downloadDiarizationModels: (opId?: string, force = false) =>
+  downloadDiarizationModels: (opId?: string, force = false, scope: 'gender' | 'all' = 'all') =>
     postJson<{ success: boolean; opId: string; status: DiarizationStatus }>(
       '/api/diarization/download-models',
-      { opId, force },
+      { opId, force, scope },
     ),
   deleteDiarizationModels: () =>
     postJson<{ freedBytes: number; status: DiarizationStatus }>(
@@ -167,13 +168,14 @@ export const api = {
   analyzeSpeakers: (payload: {
     videoPath: string;
     audioPath?: string;
+    mode?: 'gender' | 'diarize';
     segments: Segment[];
     existingSpeakers?: SpeakerProfile[];
     numSpeakers?: number;
     threshold?: number;
     opId?: string;
   }) =>
-    postJson<{ segments: Segment[]; speakers: SpeakerProfile[] }>(
+    postJson<{ segments: Segment[]; speakers: SpeakerProfile[]; mode?: 'gender' | 'diarize' }>(
       '/api/diarization/analyze',
       payload,
     ),

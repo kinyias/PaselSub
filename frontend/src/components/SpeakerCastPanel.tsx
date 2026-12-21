@@ -12,7 +12,7 @@ interface SpeakerCastPanelProps {
   defaultVoiceId: string;
   busyAnalyzing: boolean;
   hasVideo: boolean;
-  onAnalyzeSpeakers: () => void;
+  onAnalyzeSpeakers: (mode: 'gender' | 'diarize') => void;
   onOpenSettings: () => void;
   onUpdateSpeaker: (id: string, patch: Partial<SpeakerProfile>) => void;
   onMergeSpeakers: (sourceId: string, targetId: string) => void;
@@ -63,9 +63,13 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
     const byId = new Map<string, { count: number; duration: number; mixed: number }>();
     let unassigned = 0;
     let totalMixed = 0;
+    let segMale = 0;
+    let segFemale = 0;
     segments.forEach((seg) => {
       const dur = Math.max(0, seg.endTime - seg.startTime);
       if (seg.speakerMixed) totalMixed += 1;
+      if (seg.gender === 'nam') segMale += 1;
+      else if (seg.gender === 'nữ') segFemale += 1;
       if (!seg.speakerId) {
         unassigned += 1;
         return;
@@ -78,7 +82,7 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
     });
     const maleCount = speakers.filter((s) => s.gender === 'nam').length;
     const femaleCount = speakers.filter((s) => s.gender === 'nữ').length;
-    return { byId, unassigned, totalMixed, maleCount, femaleCount };
+    return { byId, unassigned, totalMixed, maleCount, femaleCount, segMale, segFemale };
   }, [segments, speakers]);
 
   const resolveVoiceDisplay = (spk: SpeakerProfile): { label: string; engine: string; isFallback: boolean } => {
@@ -105,19 +109,21 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
     };
   };
 
-  const modelsReady = diarizationStatus?.ready !== false;
+  const genderReady = diarizationStatus?.genderReady !== false;
+  const diarizeReady = diarizationStatus?.ready !== false;
+  const hasStep1Genders = stats.segMale + stats.segFemale > 0;
 
   return (
     <div id="right-tab-speakers" className="speaker-panel">
-      {/* Summary & Primary Action */}
+      {/* Summary & Two-Step Actions */}
       <div className="speaker-panel-header">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="speaker-panel-title">Nhân vật &amp; giới tính</div>
+            <div className="speaker-panel-title">Giới tính &amp; nhân vật</div>
             <div className="speaker-panel-summary">
               {speakers.length > 0 ? (
                 <>
-                  <span>{speakers.length} người</span>
+                  <span>{speakers.length} vai</span>
                   <span>·</span>
                   <span>{stats.maleCount} nam</span>
                   <span>·</span>
@@ -125,12 +131,19 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
                   {stats.totalMixed > 0 && (
                     <>
                       <span>·</span>
-                      <span style={{ color: 'var(--accent)' }}>{stats.totalMixed} câu chồng giọng</span>
+                      <span style={{ color: 'var(--accent)' }}>{stats.totalMixed} chồng giọng</span>
                     </>
                   )}
                 </>
+              ) : hasStep1Genders ? (
+                <>
+                  <span>Bước 1 xong:</span>
+                  <span style={{ color: '#8fc1ee' }}>{stats.segMale} câu nam</span>
+                  <span>·</span>
+                  <span style={{ color: '#f2a9c0' }}>{stats.segFemale} câu nữ</span>
+                </>
               ) : (
-                <span>Tách người nói bằng sherpa-onnx + ECAPA-TDNN v2</span>
+                <span>Bước 1: Nam/Nữ (nhanh) · Bước 2: Tách từng vai</span>
               )}
             </div>
           </div>
@@ -147,32 +160,47 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
           </button>
         </div>
 
-        <button
-          id="analyze-speakers-btn"
-          type="button"
-          className="btn--primary w-full"
-          style={{ height: 34, fontSize: 12 }}
-          disabled={!hasVideo || segments.length === 0 || busyAnalyzing}
-          onClick={modelsReady ? onAnalyzeSpeakers : onOpenSettings}
-        >
-          <span
-            className={`material-symbols-rounded${busyAnalyzing ? ' animate-spin' : ''}`}
-            style={{ fontSize: 16 }}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            id="analyze-gender-btn"
+            type="button"
+            className={speakers.length === 0 ? 'btn--primary' : 'btn--secondary'}
+            style={{ height: 32, fontSize: 11.5, padding: '0 8px' }}
+            disabled={!hasVideo || segments.length === 0 || busyAnalyzing}
+            onClick={genderReady ? () => onAnalyzeSpeakers('gender') : onOpenSettings}
+            title="Bước 1: Chỉ phân biệt Nam/Nữ theo từng câu (nhanh, chỉ cần 16 MB)"
           >
-            {busyAnalyzing ? 'progress_activity' : modelsReady ? 'record_voice_over' : 'download'}
-          </span>
-          {busyAnalyzing
-            ? 'Đang phân tích giọng nói…'
-            : !modelsReady
-              ? 'Tải model trong Cài đặt'
-              : speakers.length > 0
-                ? 'Phân tích lại giọng nói'
-                : 'Phân tích giọng (Nam / Nữ)'}
-        </button>
+            <span
+              className={`material-symbols-rounded${busyAnalyzing ? ' animate-spin' : ''}`}
+              style={{ fontSize: 15 }}
+            >
+              {busyAnalyzing ? 'progress_activity' : genderReady ? 'wc' : 'download'}
+            </span>
+            {genderReady ? '1. Nam / Nữ' : 'Tải Bước 1'}
+          </button>
 
-        {!modelsReady && (
+          <button
+            id="analyze-speakers-btn"
+            type="button"
+            className={speakers.length > 0 ? 'btn--primary' : 'btn--secondary'}
+            style={{ height: 32, fontSize: 11.5, padding: '0 8px' }}
+            disabled={!hasVideo || segments.length === 0 || busyAnalyzing}
+            onClick={diarizeReady ? () => onAnalyzeSpeakers('diarize') : onOpenSettings}
+            title="Bước 2 (tùy chọn): Tách từng nhân vật cụ thể, tái sử dụng kết quả Bước 1"
+          >
+            <span
+              className={`material-symbols-rounded${busyAnalyzing ? ' animate-spin' : ''}`}
+              style={{ fontSize: 15 }}
+            >
+              {busyAnalyzing ? 'progress_activity' : diarizeReady ? 'groups' : 'download'}
+            </span>
+            {diarizeReady ? '2. Phân vai' : 'Tải Bước 2'}
+          </button>
+        </div>
+
+        {!genderReady && (
           <div className="speaker-notice">
-            Chưa tải đủ 3 model ONNX (~60 MB). Mở Cài đặt → Hệ thống để tải một lần và dùng offline.
+            Chưa tải model. Mở Cài đặt → Hệ thống để tải Bước 1 (~16 MB) hoặc trọn gói Phân vai (~62 MB).
           </div>
         )}
       </div>
@@ -182,13 +210,17 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
         {speakers.length === 0 ? (
           <div className="speaker-empty">
             <span className="material-symbols-rounded" style={{ fontSize: 28, color: 'var(--faint)' }}>
-              groups
+              {hasStep1Genders ? 'check_circle' : 'groups'}
             </span>
-            <p className="speaker-empty-title">Chưa có danh sách nhân vật</p>
+            <p className="speaker-empty-title">
+              {hasStep1Genders ? 'Đã phân giới tính (Bước 1)' : 'Chưa tách nhân vật'}
+            </p>
             <p className="speaker-empty-desc">
               {segments.length === 0
-                ? 'Hãy nhận dạng phụ đề trước, sau đó bấm Phân tích giọng để tự động tách nhân vật và đoán Nam/Nữ.'
-                : 'Bấm “Phân tích giọng (Nam / Nữ)” ở trên để tự động tách từng nhân vật, hoặc thêm thủ công.'}
+                ? 'Hãy nhận dạng phụ đề trước, sau đó chọn Bước 1 (Nam/Nữ nhanh) hoặc Bước 2 (Phân vai chi tiết).'
+                : hasStep1Genders
+                  ? `Có ${stats.segMale} câu nam và ${stats.segFemale} câu nữ. Bạn có thể tạo TTS luôn bằng cặp Giọng Nam/Nữ, hoặc bấm “2. Phân vai” nếu muốn tách riêng từng nhân vật.`
+                  : 'Bấm “1. Nam / Nữ” để gán giới tính nhanh, hoặc “2. Phân vai” để tách từng nhân vật riêng.'}
             </p>
           </div>
         ) : (

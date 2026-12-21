@@ -62,6 +62,24 @@ const SPEAKER_PALETTE = [
   '#8eb86b',
 ];
 
+function getEffectiveAnalysisMode(
+  cfg: AppSettings,
+  status: DiarizationStatus | null,
+): 'off' | 'gender' | 'diarize' {
+  const raw = cfg.voiceAnalysisMode || (cfg.diarizationEnabled ? 'diarize' : 'off');
+  if (raw === 'diarize') {
+    if (status && !status.ready) {
+      return status.genderReady ? 'gender' : 'off';
+    }
+    return 'diarize';
+  }
+  if (raw === 'gender') {
+    if (status && !status.genderReady) return 'off';
+    return 'gender';
+  }
+  return 'off';
+}
+
 function resolveVoiceForSegment(
   seg: Segment,
   speakers: SpeakerProfile[],
@@ -1647,16 +1665,17 @@ export default function App() {
           pct: 12,
           pctKnown: true,
         });
-        const enableDiar = Boolean(curSettings.diarizationEnabled && diarizationStatus?.ready);
+        const analysisMode = getEffectiveAnalysisMode(curSettings, diarizationStatus);
         const res = await api.transcribeVideo({
           videoPath: targetPath,
           sourceLang: curSettings.translateSourceLang || 'auto',
           targetLang: curSettings.translateTargetLang || 'vi',
           transcribeEngine: curSettings.transcribeEngine || 'auto',
-          enableDiarization: enableDiar,
+          analysisMode,
+          enableDiarization: analysisMode === 'diarize',
           numSpeakers: Number(curSettings.diarizationNumSpeakers ?? -1),
           threshold: Number(curSettings.diarizationThreshold ?? 0.5),
-          returnMeta: enableDiar,
+          returnMeta: analysisMode !== 'off',
           opId,
         });
         if (isCancelled()) throw new Error('Đã hủy');
@@ -1671,6 +1690,8 @@ export default function App() {
           speakerMixed: Boolean(s.speakerMixed),
           gender: s.gender ?? null,
           genderConfidence: s.genderConfidence ?? null,
+          pMale: s.pMale ?? null,
+          pFemale: s.pFemale ?? null,
         }));
         if (!norm.length) throw new Error('Không nhận dạng được câu phụ đề nào.');
         await saveTargetProject(proj, norm);
@@ -2234,16 +2255,17 @@ export default function App() {
       ],
     });
     try {
-      const enableDiar = Boolean(settings.diarizationEnabled && diarizationStatus?.ready);
+      const analysisMode = getEffectiveAnalysisMode(settings, diarizationStatus);
       const res = await api.transcribeVideo({
         videoPath,
         sourceLang: settings.translateSourceLang || 'auto',
         targetLang: settings.translateTargetLang || 'vi',
         transcribeEngine: settings.transcribeEngine || 'auto',
-        enableDiarization: enableDiar,
+        analysisMode,
+        enableDiarization: analysisMode === 'diarize',
         numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
         threshold: Number(settings.diarizationThreshold ?? 0.5),
-        returnMeta: enableDiar,
+        returnMeta: analysisMode !== 'off',
         opId,
       });
       const rawList = Array.isArray(res) ? res : res.segments || [];
@@ -2258,10 +2280,14 @@ export default function App() {
         speakerMixed: Boolean(s.speakerMixed),
         gender: s.gender ?? null,
         genderConfidence: s.genderConfidence ?? null,
+        pMale: s.pMale ?? null,
+        pFemale: s.pFemale ?? null,
       }));
       setSegments(norm);
-      if (enableDiar) {
+      if (analysisMode === 'diarize') {
         setSpeakers(nextSpeakers);
+      } else if (analysisMode === 'gender') {
+        setSpeakers([]);
       }
       setSelectedId(norm[0]?.id || null);
       setTaskProgress((prev) =>
@@ -2946,13 +2972,15 @@ export default function App() {
       ],
     });
     try {
+      const analysisMode = getEffectiveAnalysisMode(settings, diarizationStatus);
       const res = await api.runPipeline({
         opId,
         videoPath,
         sourceLang: settings.translateSourceLang || 'auto',
         targetLang: settings.translateTargetLang || 'vi',
         transcribeEngine: settings.transcribeEngine || 'auto',
-        enableDiarization: Boolean(settings.diarizationEnabled && diarizationStatus?.ready),
+        analysisMode,
+        enableDiarization: analysisMode === 'diarize',
         numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
         speakers,
         voiceAssignMode: settings.voiceAssignMode || 'single',
@@ -3209,14 +3237,18 @@ export default function App() {
     }
   };
 
-  const handleDownloadDiarizationModels = async () => {
+  const handleDownloadDiarizationModels = async (scope: 'gender' | 'all' = 'all') => {
     const opId = uid('diar_dl');
     setDiarizationDownload({ active: true, pct: 1, message: 'Đang kết nối...' });
     try {
-      const res = await api.downloadDiarizationModels(opId, false);
+      const res = await api.downloadDiarizationModels(opId, false, scope);
       setDiarizationStatus(res.status);
       setDiarizationDownload(null);
-      message.success('Đã tải xong 3 model nhận diện giọng nói & giới tính.');
+      message.success(
+        scope === 'gender'
+          ? 'Đã tải xong model phân biệt Nam/Nữ (Bước 1).'
+          : 'Đã tải xong toàn bộ model phân vai & Nam/Nữ.',
+      );
     } catch (err) {
       setDiarizationDownload(null);
       message.error(err instanceof Error ? err.message : 'Tải model thất bại');
@@ -3233,49 +3265,68 @@ export default function App() {
     }
   };
 
-  const handleAnalyzeSpeakers = async () => {
+  const handleAnalyzeSpeakers = async (mode: 'gender' | 'diarize' = 'diarize') => {
     if (!videoPath || segments.length === 0) return;
     const opId = uid('diar');
     activeOpIdRef.current = opId;
     clearTaskHideTimer();
     setBusyOp('diarize');
+    const isGenderOnly = mode === 'gender';
     setTaskProgress({
       op: 'diarize',
-      title: 'Tách nhân vật & Nam/Nữ',
+      title: isGenderOnly ? 'Bước 1: Phân biệt Nam / Nữ' : 'Bước 2: Tách nhân vật & Nam / Nữ',
       status: 'running',
       pct: 10,
       detail: 'Đang chuẩn bị âm thanh 16kHz...',
-      steps: [
-        { id: 'extract_audio', label: 'Tách âm thanh 16kHz', status: 'active' },
-        { id: 'diarize', label: 'Tách người nói (sherpa-onnx)', status: 'pending' },
-        { id: 'align', label: 'Khớp phụ đề', status: 'pending' },
-        { id: 'gender_classify', label: 'Phân biệt Nam / Nữ', status: 'pending' },
-      ],
+      steps: isGenderOnly
+        ? [
+            { id: 'extract_audio', label: 'Tách âm thanh 16kHz', status: 'active' },
+            { id: 'gender_classify', label: 'Phân biệt Nam / Nữ (ECAPA-TDNN v2)', status: 'pending' },
+          ]
+        : [
+            { id: 'extract_audio', label: 'Tách âm thanh 16kHz', status: 'active' },
+            { id: 'diarize', label: 'Tách người nói (sherpa-onnx)', status: 'pending' },
+            { id: 'align', label: 'Khớp phụ đề', status: 'pending' },
+            { id: 'gender_classify', label: 'Tổng hợp Nam / Nữ', status: 'pending' },
+          ],
     });
     try {
       const res = await api.analyzeSpeakers({
         videoPath,
+        mode,
         segments,
         existingSpeakers: speakers,
         numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
         threshold: Number(settings.diarizationThreshold ?? 0.5),
         opId,
       });
-      setSegments(res.segments || segments);
-      setSpeakers(res.speakers || []);
+      const nextSegs = res.segments || segments;
+      setSegments(nextSegs);
+      if (mode === 'diarize') {
+        setSpeakers(res.speakers || []);
+      }
+      const maleN = nextSegs.filter((s) => s.gender === 'nam').length;
+      const femaleN = nextSegs.filter((s) => s.gender === 'nữ').length;
+      const doneDetail = isGenderOnly
+        ? `${maleN} câu nam · ${femaleN} câu nữ`
+        : `Đã nhận diện ${res.speakers?.length || 0} nhân vật`;
       setTaskProgress((prev) =>
         prev && prev.op === 'diarize'
           ? {
               ...prev,
               status: 'done',
               pct: 100,
-              detail: `Đã nhận diện ${res.speakers?.length || 0} nhân vật`,
+              detail: doneDetail,
               steps: prev.steps.map((s) => ({ ...s, status: 'done' })),
             }
           : prev,
       );
       scheduleDismissTaskProgress(4000);
-      message.success(`Đã phân tích ${res.speakers?.length || 0} nhân vật.`);
+      message.success(
+        isGenderOnly
+          ? `Hoàn tất Bước 1: ${maleN} câu nam, ${femaleN} câu nữ.`
+          : `Hoàn tất Bước 2: ${res.speakers?.length || 0} nhân vật.`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Phân tích giọng nói thất bại';
       setTaskProgress((prev) =>

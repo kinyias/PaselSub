@@ -32,7 +32,7 @@ interface LeftPanelProps {
   onOpenVoicePicker: () => void;
   onPickGenderVoice?: (gender: 'male' | 'female') => void;
   onOpenSettings?: () => void;
-  onAnalyzeSpeakers?: () => void;
+  onAnalyzeSpeakers?: (mode: 'gender' | 'diarize') => void;
   onTranscribe: () => void;
   onTranslate: () => void;
   onFetchModels: (provider: string, endpoint?: string, apiKey?: string) => void;
@@ -233,32 +233,41 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               </div>
 
               <div className="diar-inline-block">
-                <div className="ez-toggle-row" title="Tự động tách từng người nói và phân biệt Nam/Nữ sau khi nhận dạng">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="material-symbols-rounded" style={{ fontSize: 15, color: 'var(--accent)', flexShrink: 0 }}>
-                      groups
-                    </span>
-                    <span className="ez-toggle-title">Tách nhân vật &amp; Nam/Nữ</span>
-                  </div>
-                  <label className="ez-switch">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.diarizationEnabled)}
-                      onChange={(e) => {
-                        if (e.target.checked && diarizationStatus && !diarizationStatus.ready) {
-                          onOpenSettings?.();
-                          return;
-                        }
-                        onUpdateSetting({ diarizationEnabled: e.target.checked });
-                      }}
-                    />
-                    <span className="ez-switch-track">
-                      <span className="ez-switch-thumb" />
-                    </span>
+                <div>
+                  <label className="block text-[10px] text-[#7c7c78] font-medium mb-1">
+                    Phân tích giọng nói sau nhận dạng
                   </label>
+                  <select
+                    id="voice-analysis-mode-select"
+                    className="studio-select"
+                    value={
+                      settings.voiceAnalysisMode ||
+                      (settings.diarizationEnabled ? 'diarize' : 'off')
+                    }
+                    onChange={(e) => {
+                      const next = e.target.value as 'off' | 'gender' | 'diarize';
+                      if (next === 'gender' && diarizationStatus && !diarizationStatus.genderReady) {
+                        onOpenSettings?.();
+                        return;
+                      }
+                      if (next === 'diarize' && diarizationStatus && !diarizationStatus.ready) {
+                        onOpenSettings?.();
+                        return;
+                      }
+                      onUpdateSetting({
+                        voiceAnalysisMode: next,
+                        diarizationEnabled: next === 'diarize',
+                      });
+                    }}
+                  >
+                    <option value="off">Tắt (1 giọng mặc định)</option>
+                    <option value="gender">Bước 1: Chỉ phân Nam / Nữ (Nhanh)</option>
+                    <option value="diarize">Bước 2: Phân vai chi tiết + Nam / Nữ</option>
+                  </select>
                 </div>
 
-                {(settings.diarizationEnabled || speakers.length > 0) && (
+                {((settings.voiceAnalysisMode || (settings.diarizationEnabled ? 'diarize' : 'off')) === 'diarize' ||
+                  speakers.length > 0) && (
                   <div className="flex items-center gap-2">
                     <label className="text-[10px] text-[#7c7c78] font-medium whitespace-nowrap">Số người</label>
                     <select
@@ -277,39 +286,61 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   </div>
                 )}
 
-                {diarizationStatus && !diarizationStatus.ready && (
+                {diarizationStatus && !diarizationStatus.genderReady && (
                   <button
                     type="button"
                     className="diar-link-btn"
                     onClick={onOpenSettings}
                   >
-                    Chưa tải model ONNX — mở Cài đặt để tải (~60 MB)
+                    Chưa tải model — mở Cài đặt (Bước 1 chỉ 16 MB)
                   </button>
                 )}
 
                 {hasSegments && onAnalyzeSpeakers && (
-                  <button
-                    type="button"
-                    className="btn--secondary w-full"
-                    style={{ height: 30, fontSize: 11.5 }}
-                    disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
-                    onClick={
-                      diarizationStatus && !diarizationStatus.ready
-                        ? onOpenSettings
-                        : busyOp === 'diarize'
-                          ? onCancelActive
-                          : onAnalyzeSpeakers
-                    }
-                  >
-                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-                      {busyOp === 'diarize' ? 'stop' : 'record_voice_over'}
-                    </span>
-                    {busyOp === 'diarize'
-                      ? 'Hủy phân tích'
-                      : speakers.length > 0
-                        ? `Phân tích lại (${speakers.length} nhân vật)`
-                        : 'Phân tích giọng (Nam/Nữ)'}
-                  </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      className="btn--secondary"
+                      style={{ height: 30, fontSize: 11, padding: '0 6px' }}
+                      disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
+                      title="Bước 1: Phân biệt Nam/Nữ nhanh theo từng câu (~16 MB)"
+                      onClick={
+                        diarizationStatus && !diarizationStatus.genderReady
+                          ? onOpenSettings
+                          : busyOp === 'diarize'
+                            ? onCancelActive
+                            : () => onAnalyzeSpeakers('gender')
+                      }
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                        {busyOp === 'diarize' ? 'stop' : 'wc'}
+                      </span>
+                      {busyOp === 'diarize' ? 'Hủy' : 'Nam / Nữ'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn--secondary"
+                      style={{ height: 30, fontSize: 11, padding: '0 6px' }}
+                      disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
+                      title="Bước 2: Tách từng nhân vật cụ thể (tái sử dụng kết quả Bước 1)"
+                      onClick={
+                        diarizationStatus && !diarizationStatus.ready
+                          ? onOpenSettings
+                          : busyOp === 'diarize'
+                            ? onCancelActive
+                            : () => onAnalyzeSpeakers('diarize')
+                      }
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                        {busyOp === 'diarize' ? 'stop' : 'groups'}
+                      </span>
+                      {busyOp === 'diarize'
+                        ? 'Hủy'
+                        : speakers.length > 0
+                          ? `Phân vai (${speakers.length})`
+                          : 'Phân vai'}
+                    </button>
+                  </div>
                 )}
               </div>
             </CollapsibleCard>
@@ -669,14 +700,14 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   className={`tts-mode-btn${(settings.voiceAssignMode || 'single') === 'single' ? ' active' : ''}`}
                   onClick={() => onUpdateSetting({ voiceAssignMode: 'single' })}
                 >
-                  1 giọng chung
+                  Giọng chung
                 </button>
                 <button
                   type="button"
                   className={`tts-mode-btn${settings.voiceAssignMode === 'speaker' ? ' active' : ''}`}
                   onClick={() => onUpdateSetting({ voiceAssignMode: 'speaker' })}
                 >
-                  Theo nhân vật / Nam-Nữ
+                  Theo vai
                 </button>
               </div>
 
