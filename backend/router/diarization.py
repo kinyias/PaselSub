@@ -116,16 +116,17 @@ async def api_analyze_speakers(req_payload: Union[AnalyzeRequest, Dict[str, Any]
 
     settings = load_transcript_settings()
     st = get_diarization_status(settings)
-    if not st["runtimeReady"]:
-        missing = [k for k, ok in st["packages"].items() if not ok]
+    if not st["packages"].get("numpy") or not st["packages"].get("onnxruntime"):
+        missing = [k for k in ("numpy", "onnxruntime") if not st["packages"].get(k)]
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Thiếu thư viện Python: {', '.join(missing)}.",
         )
-    if not st["modelsReady"]:
+    gender_ready = any(m["id"] == "gender" and m["downloaded"] for m in st.get("models", []))
+    if not gender_ready:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Chưa tải đủ model ONNX nhận diện giọng nói & giới tính. Mở Cài đặt để tải model.",
+            detail="Chưa tải model ECAPA-TDNN phân biệt Nam/Nữ. Mở Cài đặt để tải model.",
         )
 
     op_id = str(req.get("opId") or f"diarize_{uuid.uuid4().hex[:10]}")

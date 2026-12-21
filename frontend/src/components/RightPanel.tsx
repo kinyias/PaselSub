@@ -632,38 +632,69 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         {fmtTime(seg.startTime, true)} → {fmtTime(seg.endTime, true)}
                       </span>
 
-                      {speakers.length > 0 && (
+                      {(speakers.length > 0 || seg.gender) && (
                         <span
                           className="seg-speaker-pill-wrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <span
-                            className="speaker-dot"
-                            style={{
-                              width: 6,
-                              height: 6,
-                              background: (seg.speakerId && speakerById.get(seg.speakerId)?.color) || '#666',
-                            }}
-                          />
-                          <select
-                            className="seg-speaker-select"
-                            value={seg.speakerId || ''}
-                            onChange={(e) =>
-                              onUpdateSegment(seg.id, {
-                                speakerId: e.target.value || null,
-                                speakerMixed: false,
-                              })
-                            }
-                            aria-label="Chọn nhân vật cho câu này"
-                          >
-                            <option value="">—</option>
-                            {speakers.map((sp) => (
-                              <option key={sp.id} value={sp.id}>
-                                {sp.gender === 'nam' ? '♂ ' : sp.gender === 'nữ' ? '♀ ' : ''}
-                                {sp.name}
-                              </option>
-                            ))}
-                          </select>
+                          {speakers.length > 0 && (
+                            <>
+                              <span
+                                className="speaker-dot"
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  background: (seg.speakerId && speakerById.get(seg.speakerId)?.color) || '#666',
+                                }}
+                              />
+                              <select
+                                className="seg-speaker-select"
+                                value={seg.speakerId || ''}
+                                onChange={(e) =>
+                                  onUpdateSegment(seg.id, {
+                                    speakerId: e.target.value || null,
+                                    speakerMixed: false,
+                                  })
+                                }
+                                aria-label="Chọn nhân vật cho câu này"
+                              >
+                                <option value="">—</option>
+                                {speakers.map((sp) => (
+                                  <option key={sp.id} value={sp.id}>
+                                    {sp.gender === 'nam' ? '♂ ' : sp.gender === 'nữ' ? '♀ ' : ''}
+                                    {sp.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          )}
+                          {!seg.speakerId && seg.gender && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSegment(seg.id, {
+                                  gender: seg.gender === 'nam' ? 'nữ' : 'nam',
+                                })
+                              }
+                              title={
+                                seg.genderConfidence
+                                  ? `Chưa rõ nhân vật · Tự động đoán (${Math.round(seg.genderConfidence * 100)}%). Bấm để đổi Nam/Nữ.`
+                                  : 'Chưa rõ nhân vật · Bấm để đổi Nam/Nữ.'
+                              }
+                              style={{
+                                background: 'transparent',
+                                border: 'none',
+                                padding: '0 2px',
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                color: seg.gender === 'nam' ? '#8fc1ee' : '#f2a9c0',
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {seg.gender === 'nam' ? '♂ Nam' : '♀ Nữ'}
+                            </button>
+                          )}
                           {seg.speakerMixed && (
                             <span
                               className="material-symbols-rounded"

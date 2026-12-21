@@ -70,7 +70,7 @@ function resolveVoiceForSegment(
 ): string {
   if (seg.voiceId && seg.voiceId.trim()) return seg.voiceId.trim();
   const mode = settings.voiceAssignMode || 'single';
-  const useSpeaker = mode === 'speaker' || speakers.length > 0;
+  const useSpeaker = mode === 'speaker' || speakers.length > 0 || Boolean(seg.gender);
   if (!useSpeaker) return fallbackVoiceId;
   if (seg.speakerId) {
     const spk = speakers.find((s) => s.id === seg.speakerId);
@@ -80,6 +80,8 @@ function resolveVoiceForSegment(
       if (spk.gender === 'nữ' && settings.defaultFemaleVoice) return settings.defaultFemaleVoice;
     }
   }
+  if (seg.gender === 'nam' && settings.defaultMaleVoice) return settings.defaultMaleVoice;
+  if (seg.gender === 'nữ' && settings.defaultFemaleVoice) return settings.defaultFemaleVoice;
   return fallbackVoiceId;
 }
 
@@ -1667,6 +1669,8 @@ export default function App() {
           translation: String(s.translation || ''),
           speakerId: s.speakerId ?? null,
           speakerMixed: Boolean(s.speakerMixed),
+          gender: s.gender ?? null,
+          genderConfidence: s.genderConfidence ?? null,
         }));
         if (!norm.length) throw new Error('Không nhận dạng được câu phụ đề nào.');
         await saveTargetProject(proj, norm);
@@ -2252,6 +2256,8 @@ export default function App() {
         translation: String(s.translation || ''),
         speakerId: s.speakerId ?? null,
         speakerMixed: Boolean(s.speakerMixed),
+        gender: s.gender ?? null,
+        genderConfidence: s.genderConfidence ?? null,
       }));
       setSegments(norm);
       if (enableDiar) {

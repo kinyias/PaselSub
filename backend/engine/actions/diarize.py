@@ -10,7 +10,12 @@ from service.diarization_models import get_model_paths
 from ..diarization.aligner import align_segments_with_spans
 from ..diarization.audio_loader import load_audio_16k_mono
 from ..diarization.diarizer import run_diarization
-from ..diarization.gender_classifier import DEFAULT_GENDER_THRESHOLD, classify_speaker_clusters
+from ..diarization.gender_classifier import (
+    DEFAULT_GENDER_THRESHOLD,
+    FALLBACK_GENDER_THRESHOLD,
+    classify_speaker_clusters,
+    classify_unassigned_segments,
+)
 from ..helpers import emit_event, get_temp_dir, log_message
 
 
@@ -69,10 +74,11 @@ def diarize_video(
     seg_model = model_paths.get("segmentation")
     emb_model = model_paths.get("embedding")
     gen_model = model_paths.get("gender")
-    if not seg_model or not emb_model or not gen_model:
+    if not gen_model:
         raise RuntimeError(
-            "Chưa tải đủ 3 model ONNX nhận diện giọng nói & giới tính. Hãy mở Cài đặt để tải model."
+            "Chưa tải model ECAPA-TDNN phân biệt Nam/Nữ. Hãy mở Cài đặt để tải model."
         )
+    has_diar_models = bool(seg_model and emb_model)
 
     ffmpeg_bin = settings.get("ffmpegPath") or "ffmpeg"
     temp_dir = get_temp_dir(settings)
@@ -106,20 +112,28 @@ def diarize_video(
             video_segments=data.get("videoSegments") or None,
         )
 
-    emit_progress("diarize", 30.0, "Đang tách người nói (sherpa-onnx)...")
-    send_log(
-        f"[Diarization] Đang tách người nói (numSpeakers={'auto' if num_clusters <= 0 else num_clusters}, threshold={threshold:.2f})..."
-    )
-    spans = run_diarization(
-        audio_16k=audio_16k,
-        segmentation_model=seg_model,
-        embedding_model=emb_model,
-        num_clusters=num_clusters,
-        threshold=threshold,
-        min_duration_on=min_on,
-        min_duration_off=min_off,
-    )
-    send_log(f"[Diarization] Tìm thấy {len(spans)} đoạn hội thoại từ diarization.")
+    spans: list[dict[str, Any]] = []
+    if has_diar_models:
+        emit_progress("diarize", 30.0, "Đang tách người nói (sherpa-onnx)...")
+        send_log(
+            f"[Diarization] Đang tách người nói (numSpeakers={'auto' if num_clusters <= 0 else num_clusters}, threshold={threshold:.2f})..."
+        )
+        try:
+            spans = run_diarization(
+                audio_16k=audio_16k,
+                segmentation_model=str(seg_model),
+                embedding_model=str(emb_model),
+                num_clusters=num_clusters,
+                threshold=threshold,
+                min_duration_on=min_on,
+                min_duration_off=min_off,
+            )
+            send_log(f"[Diarization] Tìm thấy {len(spans)} đoạn hội thoại từ diarization.")
+        except Exception as exc:
+            send_log(f"[Diarization] ⚠ Không tách được speaker cụ thể ({exc}) — sẽ phân biệt Nam/Nữ trực tiếp theo từng câu.")
+            spans = []
+    else:
+        send_log("[Diarization] ⚠ Thiếu model segmentation/embedding — sẽ phân biệt Nam/Nữ trực tiếp theo từng câu.")
 
     emit_progress("align", 65.0, "Đang khớp nhân vật với phụ đề...")
     updated_segments, speakers = align_segments_with_spans(
@@ -145,10 +159,43 @@ def diarize_video(
                     continue
                 pred = gender_map.get(spk["id"])
                 if pred:
-                    spk["gender"] = pred.get("gender")
+                    g = pred.get("gender")
+                    # If cluster confidence was below strict threshold, still assign best-guess gender
+                    if not g and (pred.get("pMale", 0.0) > 0 or pred.get("pFemale", 0.0) > 0):
+                        g = "nam" if pred.get("pMale", 0.0) >= pred.get("pFemale", 0.0) else "nữ"
+                    spk["gender"] = g
                     spk["genderConfidence"] = pred.get("confidence")
 
         speakers = apply_default_gender_voices(speakers, settings)
+
+    # Mirror speaker gender onto assigned segments for easy downstream use.
+    spk_by_id = {s["id"]: s for s in speakers}
+    for seg in updated_segments:
+        sid = seg.get("speakerId")
+        if sid and sid in spk_by_id:
+            spk = spk_by_id[sid]
+            if spk.get("gender"):
+                seg["gender"] = spk["gender"]
+                seg["genderConfidence"] = spk.get("genderConfidence")
+
+    # Fallback: for any segment where speaker could NOT be identified (or lacks gender),
+    # run ECAPA-TDNN v2 directly on that segment's audio so gender (nam/nữ) is still assigned.
+    missing_before = sum(1 for s in updated_segments if not s.get("speakerId") or not s.get("gender"))
+    if missing_before > 0:
+        emit_progress(
+            "gender_classify",
+            90.0,
+            f"Đang phân biệt Nam/Nữ trực tiếp cho {missing_before} câu chưa rõ nhân vật...",
+        )
+        updated_segments, fallback_count = classify_unassigned_segments(
+            audio_16k=audio_16k,
+            segments=updated_segments,
+            model_path=gen_model,
+            threshold=FALLBACK_GENDER_THRESHOLD,
+        )
+        send_log(
+            f"[Diarization] Đã gán giới tính trực tiếp cho {fallback_count}/{missing_before} câu chưa rõ nhân vật."
+        )
 
     # Free waveform reference promptly for long videos.
     audio_16k = None

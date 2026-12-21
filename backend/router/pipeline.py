@@ -218,6 +218,10 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     seg_obj["speakerId"] = s.get("speakerId")
                 if s.get("speakerMixed") is not None:
                     seg_obj["speakerMixed"] = bool(s.get("speakerMixed"))
+                if s.get("gender") is not None:
+                    seg_obj["gender"] = s.get("gender")
+                if s.get("genderConfidence") is not None:
+                    seg_obj["genderConfidence"] = s.get("genderConfidence")
                 if s.get("voiceId"):
                     seg_obj["voiceId"] = s.get("voiceId")
                 segments.append(seg_obj)
@@ -265,6 +269,10 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
                     seg_obj["speakerId"] = item.get("speakerId")
                 if item.get("speakerMixed") is not None:
                     seg_obj["speakerMixed"] = bool(item.get("speakerMixed"))
+                if item.get("gender") is not None:
+                    seg_obj["gender"] = item.get("gender")
+                if item.get("genderConfidence") is not None:
+                    seg_obj["genderConfidence"] = item.get("genderConfidence")
                 segments.append(seg_obj)
             if not segments:
                 raise HTTPException(

@@ -150,6 +150,10 @@ async def api_transcribe_video(req_payload: Union[TranscribeRequest, Dict[str, A
                 seg_out["speakerId"] = item.get("speakerId")
             if item.get("speakerMixed") is not None:
                 seg_out["speakerMixed"] = bool(item.get("speakerMixed"))
+            if item.get("gender") is not None:
+                seg_out["gender"] = item.get("gender")
+            if item.get("genderConfidence") is not None:
+                seg_out["genderConfidence"] = item.get("genderConfidence")
             res_segments.append(seg_out)
 
         await ws_manager.broadcast_log(op_id, f"[Transcribe] Hoàn tất nhận dạng: {len(res_segments)} câu phụ đề.")

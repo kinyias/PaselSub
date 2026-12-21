@@ -112,6 +112,8 @@ export interface Segment {
   status?: string;
   speakerId?: string | null;
   speakerMixed?: boolean;
+  gender?: SpeakerGender;
+  genderConfidence?: number | null;
   voiceId?: string | null;
   fontFamily?: string;
   fontSize?: number;

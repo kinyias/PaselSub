@@ -14,7 +14,9 @@ if BACKEND_DIR not in sys.path:
 
 from engine.diarization.gender_classifier import (
     DEFAULT_GENDER_THRESHOLD,
+    FALLBACK_GENDER_THRESHOLD,
     aggregate_gender_votes,
+    classify_unassigned_segments,
     softmax_2d,
     split_windows,
 )
@@ -53,6 +55,34 @@ class TestGenderClassifier(unittest.TestCase):
         res = aggregate_gender_votes([])
         self.assertIsNone(res["gender"])
         self.assertEqual(res["confidence"], 0.0)
+
+    def test_classify_unassigned_segments_populates_missing_speaker_gender(self) -> None:
+        from unittest.mock import patch
+
+        class _FakeSession:
+            def run(self, _out_names, _inputs):
+                # Returns slightly higher female logit (0.58 vs 0.42 after softmax)
+                return [np.array([[-0.16, 0.16]], dtype=np.float32)]
+
+        audio = np.zeros(16000 * 6, dtype=np.float32)
+        segments = [
+            {"id": "1", "startTime": 0.0, "endTime": 2.0, "speakerId": "spk_1", "gender": "nam"},
+            {"id": "2", "startTime": 2.5, "endTime": 4.0, "speakerId": None},
+            {"id": "3", "startTime": 4.2, "endTime": 4.4, "speakerId": "spk_2", "gender": None},
+        ]
+        with patch(
+            "engine.diarization.gender_classifier._get_session",
+            return_value=(_FakeSession(), "input_values", "logits"),
+        ):
+            updated, count = classify_unassigned_segments(
+                audio, segments, model_path="dummy.onnx", threshold=FALLBACK_GENDER_THRESHOLD
+            )
+
+        self.assertEqual(count, 2)
+        self.assertEqual(updated[0]["gender"], "nam")  # untouched
+        self.assertEqual(updated[1]["gender"], "nữ")   # unassigned speaker got gender
+        self.assertGreater(updated[1]["genderConfidence"], 0.55)
+        self.assertEqual(updated[2]["gender"], "nữ")   # short segment with unknown gender got padded & classified
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import numpy as np
 
 SAMPLE_RATE = 16000
 DEFAULT_GENDER_THRESHOLD = 0.70
+FALLBACK_GENDER_THRESHOLD = 0.50
 MAX_WINDOW_SEC = 6.0
 MIN_CLEAN_SEC = 0.40
 MAX_POOL_SEC = 20.0
@@ -207,3 +208,82 @@ def classify_speaker_clusters(
         results[sid] = aggregate_gender_votes(votes, threshold=threshold)
 
     return results
+
+
+def classify_segment_gender(
+    audio_16k: np.ndarray,
+    start_time: float,
+    end_time: float,
+    model_path: str,
+    threshold: float = FALLBACK_GENDER_THRESHOLD,
+    min_clip_sec: float = 0.35,
+    session_bundle: tuple[Any, str, str] | None = None,
+) -> dict[str, Any]:
+    """Classify gender (`nam` / `nữ`) for a single segment's waveform directly.
+
+    If a segment is shorter than `min_clip_sec`, pads symmetrically within audio bounds
+    so the log-mel frontend has enough frames.
+    """
+    if audio_16k is None or audio_16k.size == 0 or end_time <= start_time:
+        return {"gender": None, "confidence": 0.0, "pMale": 0.0, "pFemale": 0.0}
+
+    session, in_name, out_name = session_bundle or _get_session(model_path)
+    total_samples = int(audio_16k.shape[0])
+
+    s_t = max(0.0, float(start_time))
+    e_t = float(end_time)
+    dur = e_t - s_t
+    if dur < min_clip_sec:
+        pad = (min_clip_sec - dur) / 2.0
+        s_t = max(0.0, s_t - pad)
+        e_t = e_t + pad
+
+    votes: list[tuple[float, float, float]] = []
+    for ws, we in split_windows(s_t, e_t, MAX_WINDOW_SEC):
+        s_idx = max(0, min(total_samples, int(round(ws * SAMPLE_RATE))))
+        e_idx = max(s_idx, min(total_samples, int(round(we * SAMPLE_RATE))))
+        clip = audio_16k[s_idx:e_idx]
+        if clip.size < int(0.15 * SAMPLE_RATE):
+            continue
+        p_male, p_female = predict_waveform_probs(session, in_name, out_name, clip)
+        votes.append((p_male, p_female, float(clip.size) / SAMPLE_RATE))
+
+    return aggregate_gender_votes(votes, threshold=threshold)
+
+
+def classify_unassigned_segments(
+    audio_16k: np.ndarray,
+    segments: list[dict[str, Any]],
+    model_path: str,
+    threshold: float = FALLBACK_GENDER_THRESHOLD,
+) -> tuple[list[dict[str, Any]], int]:
+    """Ensure segments without a resolved speaker or gender still receive `nam`/`nữ`."""
+    if audio_16k is None or audio_16k.size == 0 or not segments:
+        return list(segments), 0
+
+    targets = [
+        idx
+        for idx, seg in enumerate(segments)
+        if not seg.get("speakerId") or not seg.get("gender")
+    ]
+    if not targets:
+        return list(segments), 0
+
+    bundle = _get_session(model_path)
+    out = [dict(s) for s in segments]
+    assigned_count = 0
+    for idx in targets:
+        seg = out[idx]
+        pred = classify_segment_gender(
+            audio_16k=audio_16k,
+            start_time=float(seg.get("startTime", 0.0)),
+            end_time=float(seg.get("endTime", 0.0)),
+            model_path=model_path,
+            threshold=threshold,
+            session_bundle=bundle,
+        )
+        if pred.get("gender"):
+            seg["gender"] = pred["gender"]
+            seg["genderConfidence"] = pred["confidence"]
+            assigned_count += 1
+    return out, assigned_count
