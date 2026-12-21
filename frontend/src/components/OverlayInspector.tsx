@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { useSubtitleFonts } from '../subtitleFonts';
 import type { BlurStyle, OverlayItem } from '../types';
 import { baseName, fmtTime } from '../utils';
+import { FontPickerModal } from './FontPickerModal';
 
 interface OverlayInspectorProps {
   overlays: OverlayItem[];
@@ -43,6 +45,9 @@ export const OverlayInspector: React.FC<OverlayInspectorProps> = ({
   onChangeImage,
   onSeek,
 }) => {
+  const subtitleFonts = useSubtitleFonts();
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
   const ov = selectedOverlay;
   const sortedOverlays = [...overlays].sort((a, b) => (b.layer || 1) - (a.layer || 1));
   const ovIdx = ov ? sortedOverlays.findIndex((item) => item.id === ov.id) : -1;
@@ -308,11 +313,11 @@ export const OverlayInspector: React.FC<OverlayInspectorProps> = ({
             ))}
           </div>
 
-          {/* TEXT controls */}
+          {/* TEXT controls (full parity with Subtitle inspector) */}
           {ov.type === 'text' && (
             <>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 10.5, color: 'var(--muted)' }}>
-                Nội dung chữ
+              <div className="prop-field">
+                <label className="prop-label">Nội dung chữ</label>
                 <textarea
                   rows={2}
                   className="studio-input"
@@ -320,78 +325,285 @@ export const OverlayInspector: React.FC<OverlayInspectorProps> = ({
                   value={ov.text || ''}
                   onChange={(e) => onUpdateOverlay(ov.id, { text: e.target.value })}
                 />
-              </label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 64px', gap: 8 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: 'var(--muted)' }}>
-                  Cỡ chữ ({ov.fontSize ?? 28}px)
+              </div>
+
+              <div className="prop-field">
+                <label className="prop-label">Cỡ chữ (px)</label>
+                <div className="prop-fx-row">
                   <input
                     type="range"
                     min={12}
                     max={96}
+                    step={1}
+                    style={{ flex: 1 }}
                     value={ov.fontSize ?? 28}
                     onChange={(e) => onUpdateOverlay(ov.id, { fontSize: parseInt(e.target.value, 10) })}
                   />
-                </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: 'var(--muted)' }}>
-                  Màu chữ
-                  <input
-                    type="color"
-                    value={ov.fontColor || '#ffffff'}
-                    onChange={(e) => onUpdateOverlay(ov.id, { fontColor: e.target.value })}
-                    style={{ width: '100%', height: 28, background: 'transparent', border: '1px solid var(--border-input)', borderRadius: 6, cursor: 'pointer' }}
-                  />
-                </label>
-              </div>
-              <div className="ez-toggle-row">
-                <span className="ez-toggle-title">Nền chữ</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <input
-                    type="color"
-                    value={ov.backgroundColor || '#000000'}
-                    onChange={(e) => onUpdateOverlay(ov.id, { backgroundColor: e.target.value })}
-                    style={{ width: 26, height: 22, background: 'transparent', border: '1px solid var(--border-input)', borderRadius: 4, cursor: 'pointer' }}
-                  />
-                  <label className="ez-switch">
-                    <input
-                      type="checkbox"
-                      checked={ov.bgEnabled ?? true}
-                      onChange={(e) => onUpdateOverlay(ov.id, { bgEnabled: e.target.checked })}
-                    />
-                    <span className="ez-switch-track"><span className="ez-switch-thumb" /></span>
-                  </label>
+                  <span className="prop-fx-val">{ov.fontSize ?? 28}</span>
                 </div>
               </div>
-              {(ov.bgEnabled ?? true) && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: 'var(--muted)' }}>
-                  Độ mờ nền ({Math.round((ov.bgOpacity ?? 0.5) * 100)}%)
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={ov.bgOpacity ?? 0.5}
-                    onChange={(e) => onUpdateOverlay(ov.id, { bgOpacity: parseFloat(e.target.value) })}
-                  />
-                </label>
-              )}
-              <div className="ez-toggle-row">
-                <span className="ez-toggle-title">Viền chữ</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+
+              <div className="prop-field">
+                <label className="prop-label">Phông chữ ({subtitleFonts.length})</label>
+                <button
+                  id="ov-prop-font-family-btn"
+                  type="button"
+                  onClick={() => setFontPickerOpen(true)}
+                  className="studio-input flex items-center justify-between cursor-pointer"
+                  style={{ height: 34, padding: '0 10px', textAlign: 'left' }}
+                >
+                  <span
+                    style={{
+                      fontFamily: `"${ov.fontFamily || 'Manrope'}", sans-serif`,
+                      fontSize: 13.5,
+                      color: 'var(--ink)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {ov.fontFamily || 'Manrope'}
+                  </span>
+                  <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                    unfold_more
+                  </span>
+                </button>
+              </div>
+
+              <div className="prop-field">
+                <label className="prop-label">Màu chữ</label>
+                <div className="prop-color-row">
                   <input
                     type="color"
-                    value={ov.strokeColor || '#000000'}
-                    onChange={(e) => onUpdateOverlay(ov.id, { strokeColor: e.target.value })}
-                    style={{ width: 26, height: 22, background: 'transparent', border: '1px solid var(--border-input)', borderRadius: 4, cursor: 'pointer' }}
+                    value={ov.fontColor || '#FFFFFF'}
+                    onChange={(e) => onUpdateOverlay(ov.id, { fontColor: e.target.value })}
+                    style={{
+                      width: 34,
+                      height: 28,
+                      border: '1px solid var(--border-input)',
+                      borderRadius: 6,
+                      background: '#1c1c1a',
+                      cursor: 'pointer',
+                    }}
                   />
-                  <label className="ez-switch">
+                  <input
+                    type="text"
+                    className="studio-input"
+                    style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                    value={ov.fontColor || '#FFFFFF'}
+                    onChange={(e) => onUpdateOverlay(ov.id, { fontColor: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {/* Hòa trộn */}
+              <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                <button
+                  type="button"
+                  onClick={() => setFxOpen((p) => ({ ...p, blend: !p.blend }))}
+                  className="flex items-center justify-between w-full bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  <span className="prop-label">Hòa trộn</span>
+                  <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                    {fxOpen.blend ? 'expand_less' : 'expand_more'}
+                  </span>
+                </button>
+                {fxOpen.blend && (
+                  <div className="prop-fx-row mt-2">
+                    <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ mờ</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round((ov.opacity ?? 1) * 100)}
+                      style={{ flex: 1 }}
+                      onChange={(e) => onUpdateOverlay(ov.id, { opacity: Number(e.target.value) / 100 })}
+                    />
+                    <span className="prop-fx-val">{Math.round((ov.opacity ?? 1) * 100)}%</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Viền (Stroke) */}
+              <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
                     <input
                       type="checkbox"
                       checked={ov.strokeEnabled ?? false}
                       onChange={(e) => onUpdateOverlay(ov.id, { strokeEnabled: e.target.checked })}
+                      style={{ accentColor: 'var(--accent)' }}
                     />
-                    <span className="ez-switch-track"><span className="ez-switch-thumb" /></span>
+                    <span className="prop-label">Viền</span>
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => setFxOpen((p) => ({ ...p, stroke: !p.stroke }))}
+                    className="bg-transparent border-0 p-0 cursor-pointer flex"
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                      {fxOpen.stroke ? 'expand_less' : 'expand_more'}
+                    </span>
+                  </button>
                 </div>
+                {fxOpen.stroke && (
+                  <div className="flex flex-col gap-2 mt-2">
+                    <div className="prop-color-row">
+                      <input
+                        type="color"
+                        value={ov.strokeColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { strokeColor: e.target.value })}
+                        style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="text"
+                        className="studio-input"
+                        style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                        value={ov.strokeColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { strokeColor: e.target.value })}
+                      />
+                    </div>
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ dày</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        value={ov.strokeWidth ?? 15}
+                        style={{ flex: 1 }}
+                        onChange={(e) => onUpdateOverlay(ov.id, { strokeWidth: Number(e.target.value) })}
+                      />
+                      <span className="prop-fx-val">{ov.strokeWidth ?? 15}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Nền (Background) */}
+              <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={ov.bgEnabled ?? true}
+                      onChange={(e) => onUpdateOverlay(ov.id, { bgEnabled: e.target.checked })}
+                      style={{ accentColor: 'var(--accent)' }}
+                    />
+                    <span className="prop-label">Nền</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setFxOpen((p) => ({ ...p, bg: !p.bg }))}
+                    className="bg-transparent border-0 p-0 cursor-pointer flex"
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                      {fxOpen.bg ? 'expand_less' : 'expand_more'}
+                    </span>
+                  </button>
+                </div>
+                {fxOpen.bg && (
+                  <div className="flex flex-col gap-2 mt-2">
+                    <div className="prop-color-row">
+                      <input
+                        type="color"
+                        value={ov.backgroundColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { backgroundColor: e.target.value })}
+                        style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="text"
+                        className="studio-input"
+                        style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                        value={ov.backgroundColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { backgroundColor: e.target.value })}
+                      />
+                    </div>
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Độ mờ</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round(((ov.bgOpacity ?? 0.5) <= 1 ? (ov.bgOpacity ?? 0.5) * 100 : (ov.bgOpacity ?? 50)))}
+                        style={{ flex: 1 }}
+                        onChange={(e) => onUpdateOverlay(ov.id, { bgOpacity: Number(e.target.value) / 100 })}
+                      />
+                      <span className="prop-fx-val">
+                        {Math.round(((ov.bgOpacity ?? 0.5) <= 1 ? (ov.bgOpacity ?? 0.5) * 100 : (ov.bgOpacity ?? 50)))}%
+                      </span>
+                    </div>
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Bo góc</span>
+                      <input
+                        id="ov-prop-bg-radius"
+                        type="range"
+                        min={0}
+                        max={30}
+                        step={1}
+                        value={ov.bgRadius ?? 6}
+                        style={{ flex: 1 }}
+                        onChange={(e) => onUpdateOverlay(ov.id, { bgRadius: Number(e.target.value) })}
+                      />
+                      <span className="prop-fx-val">{ov.bgRadius ?? 6}px</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Đổ bóng (Shadow) */}
+              <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(ov.shadowEnabled)}
+                      onChange={(e) => onUpdateOverlay(ov.id, { shadowEnabled: e.target.checked })}
+                      style={{ accentColor: 'var(--accent)' }}
+                    />
+                    <span className="prop-label">Đổ bóng</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setFxOpen((p) => ({ ...p, shadow: !p.shadow }))}
+                    className="bg-transparent border-0 p-0 cursor-pointer flex"
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                      {fxOpen.shadow ? 'expand_less' : 'expand_more'}
+                    </span>
+                  </button>
+                </div>
+                {fxOpen.shadow && (
+                  <div className="flex flex-col gap-2 mt-2">
+                    <div className="prop-color-row">
+                      <input
+                        type="color"
+                        value={ov.shadowColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { shadowColor: e.target.value })}
+                        style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="text"
+                        className="studio-input"
+                        style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                        value={ov.shadowColor || '#000000'}
+                        onChange={(e) => onUpdateOverlay(ov.id, { shadowColor: e.target.value })}
+                      />
+                    </div>
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Nhòe</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={ov.shadowBlur ?? 20}
+                        style={{ flex: 1 }}
+                        onChange={(e) => onUpdateOverlay(ov.id, { shadowBlur: Number(e.target.value) })}
+                      />
+                      <span className="prop-fx-val">{ov.shadowBlur ?? 20}%</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -580,6 +792,13 @@ export const OverlayInspector: React.FC<OverlayInspectorProps> = ({
           )}
         </div>
       )}
+      <FontPickerModal
+        open={fontPickerOpen && ov?.type === 'text'}
+        selectedFont={ov?.fontFamily || 'Manrope'}
+        sampleText={ov?.text || 'Nhập nội dung chữ'}
+        onSelect={(family) => ov && onUpdateOverlay(ov.id, { fontFamily: family })}
+        onClose={() => setFontPickerOpen(false)}
+      />
     </div>
   );
 };

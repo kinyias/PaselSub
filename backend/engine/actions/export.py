@@ -144,7 +144,10 @@ def _normalize_overlays_for_export(
             ov["realHeight"] = px_h
         if ov.get("type") == "text" and ov.get("realFontSize") is None:
             fs = float(ov.get("fontSize") or 28)
-            ov["realFontSize"] = max(10, _js_round(fs * (vh / 720.0)))
+            ov["realFontSize"] = max(4, _js_round(fs * (vh / 720.0)))
+        if ov.get("type") == "rect" and ov.get("realBorderWidth") is None:
+            raw_bw = float(ov["borderWidth"]) if ov.get("borderWidth") is not None else 2.0
+            ov["realBorderWidth"] = max(1, _js_round(raw_bw * (vh / 720.0))) if raw_bw > 0 else 0
         if ov.get("type") == "blur":
             if ov.get("realBlurRadius") is None:
                 ov["realBlurRadius"] = max(12, _js_round(min_dim / 28.0))
@@ -526,6 +529,7 @@ def export_video(
             "subtitlesAssPath": ass_path,
             "syncSegments": segs_with_dur,
             "fontsDir": data.get("fontsDir") or None,
+            "tempDir": get_temp_dir(settings),
             "targetWidth": target_w,
             "targetHeight": target_h,
             "targetFps": target_fps,
@@ -558,8 +562,9 @@ def export_video(
     if graph.get("audioFilterComplex"):
         filter_complex += "; " + graph["audioFilterComplex"]
 
+    extra_ov_temps = list(graph.get("extraTempFiles") or [])
     filter_script_path = os.path.join(get_temp_dir(settings), f"ag_filter_{unique_temp_token()}.txt")
-    all_temps = [filter_script_path, premixed_path, ass_path]
+    all_temps = [filter_script_path, premixed_path, ass_path, *extra_ov_temps]
     try:
         with open(filter_script_path, "w", encoding="utf-8") as f:
             f.write(filter_complex)
@@ -601,7 +606,7 @@ def export_video(
 
     part_path = _part_output_path(output_file_path)
     ff_args.append(part_path)
-    extra_cleanup = [p for p in (premixed_path, ass_path) if p]
+    extra_cleanup = [p for p in (premixed_path, ass_path, *extra_ov_temps) if p]
 
     final_w = target_w if (target_w and target_h) else out_w
     final_h = target_h if (target_w and target_h) else out_h

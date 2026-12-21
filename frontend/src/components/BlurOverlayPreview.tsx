@@ -148,7 +148,7 @@ function drawGaussianCrop(
   dh: number,
   opacityPct: number,
 ) {
-  const rad = Math.max(4, Math.min(180, (Math.min(srcCanvas.width, srcCanvas.height) / 28) * Math.max(0.2, opacityPct / 100)));
+  const rad = Math.max(4, Math.min(180, (Math.min(srcCanvas.width, srcCanvas.height) / 28) * Math.min(5, Math.max(1, opacityPct / 100))));
   const scale = Math.min(1, Math.max(0.02, 3 / Math.max(rad, 3)));
   const smallW = Math.max(1, Math.round(sw * scale));
   const smallH = Math.max(1, Math.round(sh * scale));
@@ -256,7 +256,8 @@ export const BlurOverlayPreview: React.FC<BlurOverlayPreviewProps> = ({
       const softness = overlay.softness ?? 0.5;
 
       if (style === 'pixelate') {
-        const ps = Math.max(2, Math.min(Math.floor(Math.min(sw, sh) / 2) || 2, Math.round(overlay.pixelSize || 16)));
+        const scaledPs = Math.round((overlay.pixelSize || 16) * (fw / 1280));
+        const ps = Math.max(2, Math.min(Math.floor(Math.min(sw, sh) / 2) || 2, scaledPs));
         const cw = Math.max(1, Math.round(sw / ps));
         const ch = Math.max(1, Math.round(sh / ps));
         const small = document.createElement('canvas');
@@ -315,6 +316,15 @@ export const BlurOverlayPreview: React.FC<BlurOverlayPreviewProps> = ({
     };
 
     render();
+    let ro: ResizeObserver | null = null;
+    const canvasEl = canvasRef.current;
+    const parentEl = canvasEl?.parentElement;
+    const frameEl = parentEl?.parentElement;
+    if (typeof ResizeObserver !== 'undefined' && (frameEl || parentEl)) {
+      ro = new ResizeObserver(() => render());
+      if (frameEl) ro.observe(frameEl);
+      if (parentEl) ro.observe(parentEl);
+    }
     if (isPlaying) {
       const tick = () => {
         render();
@@ -324,6 +334,7 @@ export const BlurOverlayPreview: React.FC<BlurOverlayPreviewProps> = ({
     }
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
     };
   }, [
     videoRef,

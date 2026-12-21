@@ -9,9 +9,11 @@ from __future__ import annotations
 import math
 import os
 import re
+import uuid
 from typing import Any, Callable
 
 from ..timing.legacy_planner import map_original_to_new
+from .ass_generator import generate_text_overlay_ass_file
 from .color_filters import build_color_filter_chain
 from .fonts import drawtext_font_arg, load_font_catalog
 from .geometry import contain_rect
@@ -231,6 +233,8 @@ class FfmpegExporter:
         self._comp: dict[str, Any] | None = None
         self._src_w: int = 0
         self._src_h: int = 0
+        self._temp_dir: str | None = None
+        self._extra_temp_files: list[str] = []
 
     def _font_arg(self, family: str | None) -> str:
         if self._font_catalog is None:
@@ -654,10 +658,11 @@ class FfmpegExporter:
                     graph.append(f"[v_bsB{idx}{tag}]{flt}[v_bl{idx}{tag}]")
                     graph.append(f"[v_bsA{idx}{tag}][v_bl{idx}{tag}]overlay={x}:{y}{en_arg}{pout}")
 
-                def soft_overlay(flt: str, w: int, h: int, x: int, y: int, pin: str, pout: str, en: str | None, tag: str) -> None:
+                def soft_overlay(flt: str, w: int, h: int, x: int, y: int, pin: str, pout: str, en: str | None, tag: str, alpha_mult: float = 1.0) -> None:
                     fr = feather(w, h)
                     if fr < 1:
-                        hard_overlay(flt, x, y, pin, pout, en, tag)
+                        eff_flt = f"{flt},format=yuva420p,colorchannelmixer=aa={alpha_mult:.3f}" if alpha_mult < 0.999 else flt
+                        hard_overlay(eff_flt, x, y, pin, pout, en, tag)
                         return
                     iw, ih = max(2, w - fr * 2), max(2, h - fr * 2)
                     en_arg = f":enable='{en}'" if en else ""
@@ -667,7 +672,8 @@ class FfmpegExporter:
                         f"[v_pm{idx}{tag}]drawbox=x=0:y=0:w={w}:h={h}:color=black:t=fill,"
                         f"drawbox=x={fr}:y={fr}:w={iw}:h={ih}:color=white:t=fill,boxblur={fr}:1,format=gray[v_msk{idx}{tag}]"
                     )
-                    graph.append(f"[v_pr{idx}{tag}][v_msk{idx}{tag}]alphamerge[v_bl{idx}{tag}]")
+                    alpha_flt = f",colorchannelmixer=aa={alpha_mult:.3f}" if alpha_mult < 0.999 else ""
+                    graph.append(f"[v_pr{idx}{tag}][v_msk{idx}{tag}]alphamerge{alpha_flt}[v_bl{idx}{tag}]")
                     graph.append(f"[v_bsA{idx}{tag}][v_bl{idx}{tag}]overlay={x}:{y}{en_arg}{pout}")
 
                 def draw_blur(x: float, y: float, w: float, h: float, en: str | None, pin: str, pout: str, tag: str) -> None:
@@ -734,9 +740,7 @@ class FfmpegExporter:
                             noise_s = max(1, _js_round(grain * 40 * alpha))
                             flt += f",noise=alls={noise_s}:allf=t+u"
                         if style == "gaussian":
-                            if alpha < 1.0:
-                                flt += f",format=yuva420p,colorchannelmixer=aa={alpha:.3f}"
-                            hard_overlay(flt, ex, ey, pin, pout, en, tag)
+                            soft_overlay(flt, ew, eh, ex, ey, pin, pout, en, tag, alpha_mult=alpha)
                         else:
                             soft_overlay(flt, ew, eh, ex, ey, pin, pout, en, tag)
 
@@ -835,7 +839,11 @@ class FfmpegExporter:
 
             elif ov_type == "rect":
                 fill = self.parse_color_to_ffmpeg(ov.get("color") or "#10b981", ov["opacity"] if ov.get("opacity") is not None else 1)
-                bw = max(0, ov["borderWidth"] if ov.get("borderWidth") is not None else 2)
+                bw = (
+                    max(0, _js_round(ov["realBorderWidth"]))
+                    if ov.get("realBorderWidth") is not None
+                    else max(0, _js_round(ov["borderWidth"] if ov.get("borderWidth") is not None else 2))
+                )
                 bcolor = self.parse_color_to_ffmpeg(ov.get("borderColor") or ov.get("color") or "#10b981", 1)
                 fill_pad = f"[v_rectfill{idx}]"
                 graph.append(f"{cur}drawbox=x={ox}:y={oy}:w={cw}:h={ch}:color={fill}:t=fill:enable='{enable}'{fill_pad}")
@@ -845,37 +853,49 @@ class FfmpegExporter:
                     graph.append(f"{fill_pad}null{out_pad}")
 
             elif ov_type == "text":
-                raw_op = ov.get("opacity")
-                op = 1.0 if raw_op is None else max(0.0, min(1.0, float(raw_op) if float(raw_op) <= 1 else float(raw_op) / 100.0))
-                font_color = self.parse_color_to_ffmpeg(ov.get("fontColor") or "#ffffff", op)
-                fs = _js_round(ov.get("realFontSize") or ov.get("fontSize") or 24)
-                ff = str(ov.get("fontFamily") or "Arial").replace("'", "")
-                bg_en = bool(ov["bgEnabled"]) if ov.get("bgEnabled") is not None else (ov.get("captionStyle") == "box" if ov.get("captionStyle") else True)
-                raw_bgo = ov.get("bgOpacity")
-                bgo = 0.5 if raw_bgo is None else (float(raw_bgo) if float(raw_bgo) <= 1 else float(raw_bgo) / 100.0)
-                t_in = cur
-                if bg_en:
-                    bc = self.build_box_color(ov.get("backgroundColor") or "#000000", bgo * op)
-                    t_bg = f"[v_txtbg{idx}]"
-                    graph.append(f"{cur}drawbox=x={ox}:y={oy}:w={cw}:h={ch}:color={bc}:t=fill:enable='{enable}'{t_bg}")
-                    t_in = t_bg
-                stroke_en = bool(ov["strokeEnabled"]) if ov.get("strokeEnabled") is not None else ((ov.get("captionStyle") or "") == "outline")
-                stroke_arg = ""
-                if stroke_en:
-                    sw_pct = ov["strokeWidth"] if _is_finite(ov.get("strokeWidth")) else 15
-                    bw_px = max(1, _js_round(fs * sw_pct / 100.0 / 2.0))
-                    sc = self.parse_color_to_ffmpeg(ov.get("strokeColor") or "#000000", op)
-                    stroke_arg = f":borderw={bw_px}:bordercolor={sc}"
-                txt = self.escape_drawtext(ov.get("text") or "")
-                graph.append(
-                    f"{t_in}drawtext=expansion=none:{self._font_arg(ff)}:text='{txt}':"
-                    f"x={ox}+({cw}-text_w)/2:y={oy}+({ch}-text_h)/2:fontsize={fs}:fontcolor={font_color}{stroke_arg}:enable='{enable}'{out_pad}"
-                )
+                if self._temp_dir and os.path.isdir(self._temp_dir):
+                    ov_ass_path = os.path.join(self._temp_dir, f"ag_ovtext_{idx}_{uuid.uuid4().hex[:8]}.ass")
+                    generate_text_overlay_ass_file(ov, video_w, video_h, ov_ass_path, fonts_dir=self._fonts_dir)
+                    self._extra_temp_files.append(ov_ass_path)
+                    graph.append(f"{cur}{self._subtitles_filter(ov_ass_path)}{out_pad}")
+                else:
+                    raw_op = ov.get("opacity")
+                    op = 1.0 if raw_op is None else max(0.0, min(1.0, float(raw_op) if float(raw_op) <= 1 else float(raw_op) / 100.0))
+                    font_color = self.parse_color_to_ffmpeg(ov.get("fontColor") or "#ffffff", op)
+                    fs = _js_round(ov.get("realFontSize") or ov.get("fontSize") or 24)
+                    ff = str(ov.get("fontFamily") or "Arial").replace("'", "")
+                    bg_en = bool(ov["bgEnabled"]) if ov.get("bgEnabled") is not None else (ov.get("captionStyle") == "box" if ov.get("captionStyle") else True)
+                    raw_bgo = ov.get("bgOpacity")
+                    bgo = 0.5 if raw_bgo is None else (float(raw_bgo) if float(raw_bgo) <= 1 else float(raw_bgo) / 100.0)
+                    t_in = cur
+                    if bg_en:
+                        bc = self.build_box_color(ov.get("backgroundColor") or "#000000", bgo * op)
+                        t_bg = f"[v_txtbg{idx}]"
+                        graph.append(f"{cur}drawbox=x={ox}:y={oy}:w={cw}:h={ch}:color={bc}:t=fill:enable='{enable}'{t_bg}")
+                        t_in = t_bg
+                    stroke_en = bool(ov["strokeEnabled"]) if ov.get("strokeEnabled") is not None else ((ov.get("captionStyle") or "") == "outline")
+                    stroke_arg = ""
+                    if stroke_en:
+                        sw_pct = ov["strokeWidth"] if _is_finite(ov.get("strokeWidth")) else 15
+                        bw_px = max(1, _js_round(fs * sw_pct / 100.0 / 2.0))
+                        sc = self.parse_color_to_ffmpeg(ov.get("strokeColor") or "#000000", op)
+                        stroke_arg = f":borderw={bw_px}:bordercolor={sc}"
+                    txt = self.escape_drawtext(ov.get("text") or "")
+                    graph.append(
+                        f"{t_in}drawtext=expansion=none:{self._font_arg(ff)}:text='{txt}':"
+                        f"x={ox}+({cw}-text_w)/2:y={oy}+({ch}-text_h)/2:fontsize={fs}:fontcolor={font_color}{stroke_arg}:enable='{enable}'{out_pad}"
+                    )
 
             elif ov_type == "image" and ov.get("_mediaInputIdx") is not None:
-                med = f"[v_med{idx}]"
-                graph.append(f"[{ov['_mediaInputIdx']}:v]scale={cw}:{ch}{med}")
-                graph.append(f"{cur}{med}overlay={ox}:{oy}:enable='{enable}'{out_pad}")
+                raw_op = ov.get("opacity")
+                op = 1.0 if raw_op is None else max(0.0, min(1.0, float(raw_op) if float(raw_op) <= 1 else float(raw_op) / 100.0))
+                if op <= 0.001:
+                    graph.append(f"{cur}null{out_pad}")
+                else:
+                    med = f"[v_med{idx}]"
+                    alpha_flt = f",format=rgba,colorchannelmixer=aa={op:.3f}" if op < 0.999 else ""
+                    graph.append(f"[{ov['_mediaInputIdx']}:v]scale={cw}:{ch}{alpha_flt}{med}")
+                    graph.append(f"{cur}{med}overlay={ox}:{oy}:enable='{enable}'{out_pad}")
 
             elif ov_type == "video" and ov.get("_mediaInputIdx") is not None:
                 med = f"[v_med{idx}]"
@@ -1254,6 +1274,8 @@ class FfmpegExporter:
         self._bg = opts.get("background") or None
         self._fonts_dir = opts.get("fontsDir") or None
         self._font_catalog = None
+        self._temp_dir = opts.get("tempDir") or None
+        self._extra_temp_files = []
         self._bg_fps = _js_round(float(opts["sourceFps"])) if _is_finite(opts.get("sourceFps")) and opts["sourceFps"] else 30
         self._comp = opts.get("composition") or None
         self._src_w = _js_round(float(self._comp["sourceWidth"])) if (self._comp and _is_finite(self._comp.get("sourceWidth"))) else 0
@@ -1275,4 +1297,5 @@ class FfmpegExporter:
         self._append_encode_scale_stage(result, opts.get("targetWidth"), opts.get("targetHeight"), opts.get("targetFps"))
         result["watermarkInput"] = None
         result["backgroundAudioInput"] = {"index": bg_audio_idx, "path": bg_audio_path} if bg_audio_path else None
+        result["extraTempFiles"] = list(self._extra_temp_files)
         return result

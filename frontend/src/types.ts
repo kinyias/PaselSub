@@ -91,9 +91,13 @@ export interface OverlayItem {
   bgEnabled?: boolean;
   backgroundColor?: string;
   bgOpacity?: number;
+  bgRadius?: number;
   strokeEnabled?: boolean;
   strokeColor?: string;
   strokeWidth?: number;
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
   // Rect / Shape
   color?: string;
   borderWidth?: number;

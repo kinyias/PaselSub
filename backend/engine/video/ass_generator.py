@@ -304,3 +304,164 @@ def generate_ass_file(
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(content)
     return out_path
+
+
+def _wrap_text_to_width(
+    text: str,
+    max_width: float,
+    family: str,
+    fs: int,
+    catalog: dict[str, str],
+) -> list[str]:
+    def width_of(s: str) -> float:
+        w = measure_text_width(s, family, fs, catalog)
+        return w if w is not None else len(s) * fs * 0.56
+
+    limit = max(float(fs), float(max_width))
+    out: list[str] = []
+    for para in re.split(r"\r?\n", str(text or "")):
+        if not para.strip():
+            out.append("")
+            continue
+        words = para.split()
+        cur = ""
+        for word in words:
+            cand = f"{cur} {word}" if cur else word
+            if width_of(cand) <= limit:
+                cur = cand
+                continue
+            if cur:
+                out.append(cur)
+                cur = ""
+            if width_of(word) <= limit:
+                cur = word
+            else:
+                chunk = ""
+                for ch in word:
+                    ch_cand = chunk + ch
+                    if chunk and width_of(ch_cand) > limit:
+                        out.append(chunk)
+                        chunk = ch
+                    else:
+                        chunk = ch_cand
+                cur = chunk
+        if cur:
+            out.append(cur)
+    return out
+
+
+def generate_text_overlay_ass(
+    ov: dict[str, Any],
+    video_w: int,
+    video_h: int,
+    fonts_dir: str | None = None,
+) -> str:
+    catalog = load_font_catalog(fonts_dir)
+    matrix = "TV.709" if (video_h >= 720 or video_w >= 1280) else "TV.601"
+    header = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {video_w}",
+        f"PlayResY: {video_h}",
+        f"YCbCr Matrix: {matrix}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,Arial,35,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,0,0,80,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    ox = _js_round(float(ov["realX"]) if ov.get("realX") is not None else float(ov.get("x") or 0))
+    oy = _js_round(float(ov["realY"]) if ov.get("realY") is not None else float(ov.get("y") or 0))
+    cw = max(2, _js_round(float(ov["realWidth"]) if ov.get("realWidth") is not None else float(ov.get("width") or 10)))
+    ch = max(2, _js_round(float(ov["realHeight"]) if ov.get("realHeight") is not None else float(ov.get("height") or 10)))
+    start = format_ass_time(float(ov.get("startTime") or 0.0))
+    end = format_ass_time(float(ov.get("endTime") or 0.0))
+
+    scale_h = float(video_h) / 720.0 if video_h > 0 else 1.0
+    if _is_finite(ov.get("realFontSize")):
+        fs = max(1, _js_round(float(ov["realFontSize"])))
+    else:
+        fs = max(1, _js_round(float(ov.get("fontSize") or 28) * scale_h))
+
+    raw_family = ov.get("fontFamily") or "Manrope"
+    ff = re.sub(r"[(),]", "", escape_ass_text(raw_family))
+    metrics = ass_font_metrics(raw_family, catalog)
+    ass_fs = max(1, _js_round(fs * metrics["fsScale"]))
+    center_shift = fs * metrics.get("centerShiftPerEm", 0.0)
+    lh = max(1, _js_round(fs * 1.25))
+
+    raw_op = ov.get("opacity")
+    op = 1.0 if raw_op is None else max(0.0, min(1.0, float(raw_op) if float(raw_op) <= 1 else float(raw_op) / 100.0))
+    bg_en = bool(ov["bgEnabled"]) if ov.get("bgEnabled") is not None else True
+    raw_bgo = ov.get("bgOpacity")
+    bgo = 0.5 if raw_bgo is None else max(0.0, min(1.0, float(raw_bgo) if float(raw_bgo) <= 1 else float(raw_bgo) / 100.0))
+    raw_radius = ov.get("bgRadius")
+    bg_radius = max(0.0, float(6 if raw_radius is None else raw_radius) * scale_h)
+
+    stroke_en = bool(ov["strokeEnabled"]) if ov.get("strokeEnabled") is not None else False
+    sw_pct = float(ov["strokeWidth"]) if _is_finite(ov.get("strokeWidth")) else 15.0
+    prim = hex_to_ass_color(ov.get("fontColor") or "#ffffff", op)
+
+    if stroke_en and sw_pct > 0:
+        sc = hex_to_ass_color(ov.get("strokeColor") or "#000000")
+        sa = hex_to_ass_color("#000000", op)["alpha"]
+        bord_px = max(1, _js_round(fs * (sw_pct / 100.0) / 2.0))
+        bord = f"\\3c{sc['color']}\\3a{sa}\\bord{bord_px}"
+    else:
+        bord = "\\bord0"
+
+    if ov.get("shadowEnabled"):
+        shc = hex_to_ass_color(ov.get("shadowColor") or "#000000", op)
+        sh_blur = float(ov["shadowBlur"]) if _is_finite(ov.get("shadowBlur")) else 20.0
+        shad_px = max(1, _js_round(fs * 0.06))
+        blur_val = round((sh_blur / 20.0) * scale_h, 2) if sh_blur > 0 else 0.0
+        blur_part = f"\\blur{blur_val}" if blur_val > 0 else ""
+        shad_tag = f"\\4c{shc['color']}\\4a{shc['alpha']}\\shad{shad_px}{blur_part}"
+    else:
+        shad_tag = "\\shad0"
+
+    events: list[str] = []
+    if bg_en:
+        bgc = hex_to_ass_color(ov.get("backgroundColor") or "#000000", bgo * op)
+        rect_path = _ass_rounded_rect_path(cw, ch, bg_radius)
+        events.append(
+            f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
+            f"{{\\an7\\pos({ox},{oy})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
+            f"{rect_path}{{\\p0}}"
+        )
+
+    pad_x = max(1, _js_round(fs * 0.25))
+    inner_w = max(float(fs), float(cw - pad_x * 2))
+    lines = _wrap_text_to_width(ov.get("text") or "", inner_w, raw_family, fs, catalog)
+    if lines:
+        cx = _js_round(ox + cw / 2.0)
+        cy = _js_round(oy + ch / 2.0)
+        n_lines = len(lines)
+        for li, line in enumerate(lines):
+            if not line.strip():
+                continue
+            line_cy = _js_round(cy + (li - (n_lines - 1) / 2.0) * lh + center_shift)
+            events.append(
+                f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
+                f"{{\\an5\\pos({cx},{line_cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                f"{escape_ass_text(line)}"
+            )
+
+    return "\ufeff" + "\n".join(header + events) + "\n"
+
+
+def generate_text_overlay_ass_file(
+    ov: dict[str, Any],
+    video_w: int,
+    video_h: int,
+    out_path: str,
+    fonts_dir: str | None = None,
+) -> str:
+    content = generate_text_overlay_ass(ov, video_w, video_h, fonts_dir)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return out_path

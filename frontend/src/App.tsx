@@ -219,6 +219,8 @@ export default function App() {
   videoPathRef.current = videoPath;
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
+  const overlaysRef = useRef(overlays);
+  overlaysRef.current = overlays;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const voiceIdRef = useRef(voiceId);
@@ -1556,6 +1558,11 @@ export default function App() {
           dataDir: proj.dataDir || '',
           projectData: pd,
           segments: segs,
+          overlays: isCurrentOpen
+            ? overlaysRef.current
+            : Array.isArray(pd.overlays)
+              ? (pd.overlays as OverlayItem[])
+              : [],
           voiceId: sampleCfg?.voiceId || (typeof pd.voiceId === 'string' && pd.voiceId) || voiceIdRef.current,
           ttsSpeed: sampleCfg?.ttsSpeed ?? (typeof pd.ttsSpeed === 'number' ? pd.ttsSpeed : ttsSpeedRef.current),
           fitMode:
@@ -1853,6 +1860,7 @@ export default function App() {
           sourceVideo: targetPath,
           outputFilePath: resolved.outputPath,
           segments: styledSegs,
+          overlays: proj.overlays,
           fitMode: expOpts.fitMode,
           voiceRate: expOpts.voiceRate,
           videoVolume: expOpts.videoVolume,
@@ -2862,9 +2870,13 @@ export default function App() {
         bgEnabled: true,
         backgroundColor: '#000000',
         bgOpacity: 0.5,
+        bgRadius: 6,
         strokeEnabled: false,
         strokeColor: '#000000',
         strokeWidth: 15,
+        shadowEnabled: false,
+        shadowColor: '#000000',
+        shadowBlur: 20,
       };
     } else if (type === 'rect') {
       item = {
@@ -3005,9 +3017,13 @@ export default function App() {
       bgEnabled: !withBlur,
       backgroundColor: '#000000',
       bgOpacity: 0.55,
+      bgRadius: 6,
       strokeEnabled: withBlur,
       strokeColor: '#000000',
       strokeWidth: 15,
+      shadowEnabled: false,
+      shadowColor: '#000000',
+      shadowBlur: 20,
     });
 
     setOverlays((prev) => [...prev, ...toAdd]);

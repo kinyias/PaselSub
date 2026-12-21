@@ -974,6 +974,14 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     ensureSubtitleFontLoaded(activeSegment?.fontFamily || 'Manrope');
   }, [activeSegment?.fontFamily]);
 
+  useEffect(() => {
+    activeOverlays.forEach((ov) => {
+      if (ov.type === 'text') {
+        ensureSubtitleFontLoaded(ov.fontFamily || 'Manrope');
+      }
+    });
+  }, [activeOverlays]);
+
   const curSubX = dragPos?.x ?? activeSegment?.subX ?? 0.5;
   const curSubY = dragPos?.y ?? activeSegment?.subY ?? 0.86;
 
@@ -1509,12 +1517,26 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               {activeOverlays.map((ov) => {
                 const isSelected = ov.id === selectedOverlayId;
                 const op = Math.max(0, Math.min(1, ov.opacity ?? 1));
-                const frameH = stageSize.h > 0 ? stageSize.h : 480;
-                const scaledFont = Math.max(10, Math.round((ov.fontSize ?? 28) * (frameH / 720)));
+                const previewFrameH =
+                  typeof wrapperSizeStyle.height === 'number' && wrapperSizeStyle.height > 0
+                    ? wrapperSizeStyle.height
+                    : stageSize.h > 0
+                      ? stageSize.h
+                      : 720;
+                const scale = Math.max(0.05, previewFrameH / 720);
+                const scaledFont = Number(Math.max(4, (ov.fontSize ?? 28) * scale).toFixed(2));
                 const strokeEn = ov.strokeEnabled ?? false;
-                const strokePx = strokeEn ? Math.max(1, ((ov.strokeWidth ?? 15) / 100) * scaledFont * 0.25) : 0;
+                const swPct = ov.strokeWidth ?? 15;
+                const strokePx =
+                  strokeEn && swPct > 0
+                    ? Number(Math.max(0.5, (scaledFont * (swPct / 100)) / 2).toFixed(2))
+                    : 0;
                 const bgEn = ov.bgEnabled ?? true;
-                const bgAlpha = Math.max(0, Math.min(1, ov.bgOpacity ?? 0.5));
+                const rawBgo = ov.bgOpacity ?? 0.5;
+                const bgAlpha = Math.max(0, Math.min(1, rawBgo <= 1 ? rawBgo : rawBgo / 100));
+                const ovPadX = Number(Math.max(1, scaledFont * 0.25).toFixed(2));
+                const ovPadY = Number(Math.max(1, scaledFont * 0.15).toFixed(2));
+                const ovBgRadius = Number(Math.max(0, (ov.bgRadius ?? 6) * scale).toFixed(2));
                 const hexToRgba = (hex: string, a: number) => {
                   const clean = (hex || '#000000').replace('#', '');
                   const full =
@@ -1529,6 +1551,14 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   const b = parseInt(full.slice(4, 6), 16) || 0;
                   return `rgba(${r}, ${g}, ${b}, ${a})`;
                 };
+                const textShadows: string[] = [];
+                if (ov.shadowEnabled) {
+                  const sColor = hexToRgba(ov.shadowColor || '#000000', op);
+                  const offPx = Number(Math.max(0.5, scaledFont * 0.06).toFixed(2));
+                  const shBlur = ov.shadowBlur ?? 20;
+                  const blurPx = shBlur > 0 ? Number(((shBlur / 20) * scale).toFixed(2)) : 0;
+                  textShadows.push(`${offPx}px ${offPx}px ${blurPx}px ${sColor}`);
+                }
 
                 const boxStyle: React.CSSProperties = {
                   position: 'absolute',
@@ -1536,7 +1566,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   top: `${ov.y}%`,
                   width: `${ov.width}%`,
                   height: `${ov.height}%`,
-                  zIndex: 8 + (ov.layer || 1),
+                  zIndex: 8 + Math.min(30, ov.layer || 1),
                   cursor: tool === 'hand' ? 'grab' : 'move',
                   boxSizing: 'border-box',
                   outline: isSelected ? '1.5px solid var(--accent)' : '1px solid transparent',
@@ -1545,8 +1575,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
                 if (ov.type === 'rect') {
                   boxStyle.background = hexToRgba(ov.color || '#10b981', op);
-                  if ((ov.borderWidth ?? 2) > 0) {
-                    boxStyle.border = `${ov.borderWidth ?? 2}px solid ${ov.borderColor || ov.color || '#10b981'}`;
+                  const rawBw = ov.borderWidth ?? 2;
+                  if (rawBw > 0) {
+                    const scaledBw = Number(Math.max(1, rawBw * scale).toFixed(2));
+                    boxStyle.border = `${scaledBw}px solid ${ov.borderColor || ov.color || '#10b981'}`;
                   }
                 } else if (ov.type === 'blur') {
                   if (!isSelected) {
@@ -1557,10 +1589,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   boxStyle.alignItems = 'center';
                   boxStyle.justifyContent = 'center';
                   boxStyle.textAlign = 'center';
-                  boxStyle.padding = '2px 6px';
+                  boxStyle.padding = `${ovPadY}px ${ovPadX}px`;
                   if (bgEn) {
                     boxStyle.background = hexToRgba(ov.backgroundColor || '#000000', bgAlpha * op);
-                    boxStyle.borderRadius = '4px';
+                    boxStyle.borderRadius = `${ovBgRadius}px`;
                   }
                 } else if (ov.type === 'image') {
                   boxStyle.opacity = op;
@@ -1591,15 +1623,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                     {ov.type === 'text' && (
                       <span
                         style={{
-                          fontFamily: ov.fontFamily || 'Arial, sans-serif',
+                          fontFamily: `"${ov.fontFamily || 'Manrope'}", Arial, sans-serif`,
                           fontSize: scaledFont,
-                          fontWeight: 600,
+                          fontWeight: 400,
                           color: hexToRgba(ov.fontColor || '#ffffff', op),
                           lineHeight: 1.25,
-                          wordBreak: 'break-word',
+                          whiteSpace: 'pre-wrap',
+                          overflowWrap: 'break-word',
+                          width: '100%',
                           WebkitTextStroke:
-                            strokePx > 0 ? `${strokePx}px ${ov.strokeColor || '#000000'}` : undefined,
-                          paintOrder: 'stroke fill',
+                            strokePx > 0
+                              ? `${strokePx * 2}px ${hexToRgba(ov.strokeColor || '#000000', op)}`
+                              : undefined,
+                          paintOrder: strokePx > 0 ? ('stroke fill' as const) : undefined,
+                          textShadow: textShadows.length > 0 ? textShadows.join(', ') : undefined,
                           pointerEvents: 'none',
                         }}
                       >
@@ -1656,7 +1693,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                     width: 0,
                     borderLeft: '1px dashed #c6952b',
                     pointerEvents: 'none',
-                    zIndex: 15,
+                    zIndex: 50,
                   }}
                 />
               )}
@@ -1670,7 +1707,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                     height: 0,
                     borderTop: '1px dashed #c6952b',
                     pointerEvents: 'none',
-                    zIndex: 15,
+                    zIndex: 50,
                   }}
                 />
               )}
@@ -1695,7 +1732,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                     cursor: tool === 'select' ? (draggingSub ? 'grabbing' : 'move') : 'default',
                     userSelect: 'none',
                     touchAction: 'none',
-                    zIndex: 12,
+                    zIndex: 40,
                     border: draggingSub ? '1px dashed var(--accent)' : '1px dashed transparent',
                     borderRadius: 6,
                     padding: 1,
