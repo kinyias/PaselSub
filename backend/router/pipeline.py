@@ -474,7 +474,16 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
 
         # STAGE 5: Export Video
         _update_pipeline_status(op_id, "export", f"Đang xuất video hoàn chỉnh ({output_file_path})...", 85)
-        fonts_dir = req.get("fontsDir") or (str(FRONTEND_DIR / "fonts") if (FRONTEND_DIR / "fonts").exists() else None)
+        fonts_dir = req.get("fontsDir")
+        if not fonts_dir:
+            for cand in (
+                FRONTEND_DIR / "public" / "fonts",
+                FRONTEND_DIR / "dist" / "fonts",
+                FRONTEND_DIR / "fonts",
+            ):
+                if cand.is_dir():
+                    fonts_dir = str(cand)
+                    break
         bg_audio = req.get("backgroundAudioPath")
         if bg_audio and not os.path.exists(bg_audio):
             bg_audio = None

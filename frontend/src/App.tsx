@@ -2897,8 +2897,17 @@ export default function App() {
     setBusyOp('export');
     setExportProgress({ pct: 0, stage: 'Chuẩn bị...', fps: '', speed: '', encoder: '' });
     try {
+      const composition =
+        aspectRatio !== 'original' && mediaInfo && mediaInfo.width > 0 && mediaInfo.height > 0
+          ? {
+              previewRatio: aspectRatio,
+              refCanvasWidth: mediaInfo.width,
+              refCanvasHeight: mediaInfo.height,
+            }
+          : undefined;
       const res = await api.exportVideo({
         ...payload,
+        composition,
         overlays,
         burnOverlays: payload.burnOverlays !== false,
         opId,

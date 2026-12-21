@@ -621,10 +621,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   }, [showSubtitles, activeSegment, currentTime]);
 
   useEffect(() => {
-    const ff = activeSegment?.fontFamily;
-    if (ff) {
-      ensureSubtitleFontLoaded(ff);
-    }
+    ensureSubtitleFontLoaded(activeSegment?.fontFamily || 'Manrope');
   }, [activeSegment?.fontFamily]);
 
   const curSubX = dragPos?.x ?? activeSegment?.subX ?? 0.5;
@@ -1304,7 +1301,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                     top: `${curSubY * 100}%`,
                     transform: 'translate(-50%, -50%)',
                     width: 'max-content',
-                    maxWidth: '90%',
                     display: 'flex',
                     justifyContent: 'center',
                     cursor: tool === 'select' ? (draggingSub ? 'grabbing' : 'move') : 'default',
@@ -1319,6 +1315,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 >
                   <div
                     style={(() => {
+                      const frameH =
+                        typeof wrapperSizeStyle.height === 'number' && wrapperSizeStyle.height > 0
+                          ? wrapperSizeStyle.height
+                          : stageSize.h > 0
+                            ? stageSize.h
+                            : 720;
+                      const scale = Math.max(0.05, frameH / 720);
+                      const baseFs = activeSegment?.fontSize || 30;
+                      const scaledFs = Number(Math.max(4, baseFs * scale).toFixed(2));
                       const bgEn =
                         activeSegment?.bgEnabled ?? (activeSegment?.captionStyle || 'box') === 'box';
                       const strokeEn =
@@ -1331,45 +1336,41 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                       const bgAlpha = rawBgo <= 1 ? rawBgo : rawBgo / 100;
                       const textOp = (activeSegment?.textOpacity ?? 100) / 100;
                       const strokeColor = activeSegment?.strokeColor || '#000000';
-                      const strokePx = Math.max(
-                        0.5,
-                        ((activeSegment?.strokeWidth ?? 15) / 15) * 1.4,
-                      );
+                      const swPct = activeSegment?.strokeWidth ?? 15;
+                      const strokePx =
+                        strokeEn && swPct > 0
+                          ? Number(Math.max(0.5, (scaledFs * (swPct / 100)) / 2).toFixed(2))
+                          : 0;
                       const shadows: string[] = [];
-                      if (strokeEn && strokePx > 0) {
-                        shadows.push(
-                          `-${strokePx}px -${strokePx}px 0 ${strokeColor}`,
-                          `${strokePx}px -${strokePx}px 0 ${strokeColor}`,
-                          `-${strokePx}px ${strokePx}px 0 ${strokeColor}`,
-                          `${strokePx}px ${strokePx}px 0 ${strokeColor}`,
-                        );
-                      }
                       if (activeSegment?.shadowEnabled) {
                         const sColor = activeSegment?.shadowColor || '#000000';
-                        const blurPx = Math.max(2, Math.round((activeSegment?.shadowBlur ?? 20) * 0.25));
-                        shadows.push(`0 2px ${blurPx}px ${sColor}`);
-                      } else if (!strokeEn) {
-                        shadows.push('0 1px 3px rgba(0,0,0,0.65)');
+                        const offPx = Number(Math.max(0.5, scaledFs * 0.06).toFixed(2));
+                        const shBlur = activeSegment?.shadowBlur ?? 20;
+                        const blurPx = shBlur > 0 ? Number(((shBlur / 20) * scale).toFixed(2)) : 0;
+                        shadows.push(`${offPx}px ${offPx}px ${blurPx}px ${sColor}`);
                       }
+                      const padX = Number(Math.max(1, scaledFs * 0.45).toFixed(2));
+                      const padY = Number(Math.max(1, scaledFs * 0.25).toFixed(2));
                       return {
                         fontFamily: `"${activeSegment?.fontFamily || 'Manrope'}", Arial, sans-serif`,
-                        fontSize: Math.max(12, Math.round((activeSegment?.fontSize || 30) * 0.62)),
+                        fontSize: scaledFs,
                         color: activeSegment?.fontColor || '#FFFFFF',
                         opacity: textOp,
                         background: bgEn ? `rgba(${r}, ${g}, ${b}, ${bgAlpha})` : 'transparent',
-                        textShadow: shadows.join(', '),
-                        padding: bgEn ? '5px 12px' : '2px 6px',
-                        borderRadius: bgEn ? (activeSegment?.bgRadius ?? 6) : 0,
+                        WebkitTextStroke: strokePx > 0 ? `${strokePx * 2}px ${strokeColor}` : undefined,
+                        paintOrder: strokePx > 0 ? ('stroke fill' as const) : undefined,
+                        textShadow: shadows.length > 0 ? shadows.join(', ') : undefined,
+                        padding: bgEn ? `${padY}px ${padX}px` : '0px',
+                        borderRadius: bgEn ? Number(Math.max(0, (activeSegment?.bgRadius ?? 6) * scale).toFixed(2)) : 0,
                         textAlign: 'center' as const,
-                        lineHeight: 1.35,
-                        fontWeight: 600,
-                        maxWidth: '100%',
-                        wordBreak: 'break-word' as const,
+                        lineHeight: 1.25,
+                        fontWeight: 400,
+                        whiteSpace: 'nowrap' as const,
                       };
                     })()}
                   >
                     {subLines.map((line, i) => (
-                      <div key={i} style={{ whiteSpace: 'pre-wrap' }}>
+                      <div key={i} style={{ whiteSpace: 'nowrap' }}>
                         {line}
                       </div>
                     ))}

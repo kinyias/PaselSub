@@ -9,8 +9,13 @@ from typing import Any
 
 _CATALOG_CACHE: tuple[str, dict[str, str]] | None = None
 _METRICS_CACHE: dict[str, dict[str, float]] = {}
+_PIL_FONT_CACHE: dict[tuple[str, int], Any] = {}
 
-_DEFAULT_METRICS: dict[str, float] = {"fsScale": 1.0, "topShiftPerEm": 0.0}
+_DEFAULT_METRICS: dict[str, float] = {
+    "fsScale": 1.0,
+    "topShiftPerEm": 0.0,
+    "centerShiftPerEm": 0.0,
+}
 
 _WIN_FONTS_MAP: dict[str, list[str]] = {
     "arial": ["arial.ttf"],
@@ -97,11 +102,18 @@ def _read_ttf_metrics(font_path: str) -> dict[str, int] | None:
             return None
 
         win_asc = 0
+        win_desc = 0
+        typo_asc = 0
+        typo_desc = 0
+        use_typo = False
         cell = 0
         os2_off = tables.get("OS/2")
         if os2_off is not None:
-            win_asc = struct.unpack_from(">H", buf, os2_off + 74)[0]
-            cell = win_asc + struct.unpack_from(">H", buf, os2_off + 76)[0]
+            fs_sel = struct.unpack_from(">H", buf, os2_off + 62)[0]
+            typo_asc, typo_desc = struct.unpack_from(">hh", buf, os2_off + 68)
+            win_asc, win_desc = struct.unpack_from(">HH", buf, os2_off + 74)
+            use_typo = bool(fs_sel & 0x80)
+            cell = win_asc + win_desc
         if not cell:
             hhea_off = tables.get("hhea")
             if hhea_off is None:
@@ -109,9 +121,21 @@ def _read_ttf_metrics(font_path: str) -> dict[str, int] | None:
             win_asc = struct.unpack_from(">h", buf, hhea_off + 4)[0]
             desc = struct.unpack_from(">h", buf, hhea_off + 6)[0]
             cell = win_asc - desc
+            win_desc = cell - win_asc
+            typo_asc = win_asc
+            typo_desc = -win_desc
+            use_typo = False
         if not (win_asc > 0 and cell > 0):
             return None
-        return {"upem": upem, "winAsc": win_asc, "cell": cell}
+        return {
+            "upem": upem,
+            "winAsc": win_asc,
+            "winDesc": win_desc,
+            "cell": cell,
+            "typoAsc": typo_asc,
+            "typoDesc": typo_desc,
+            "useTypo": use_typo,
+        }
     except Exception:
         return None
 
@@ -143,9 +167,12 @@ def ass_font_metrics(
         if not m or fs_scale < 0.5 or fs_scale > 4.0:
             _METRICS_CACHE[font_path] = dict(_DEFAULT_METRICS)
         else:
+            win_bl = (m["winAsc"] - m["winDesc"]) / (2.0 * m["upem"])
+            css_bl = ((m["typoAsc"] + m["typoDesc"]) / (2.0 * m["upem"])) if m["useTypo"] else win_bl
             _METRICS_CACHE[font_path] = {
                 "fsScale": fs_scale,
                 "topShiftPerEm": m["winAsc"] * (m["upem"] - m["cell"]) / (m["cell"] * m["upem"]),
+                "centerShiftPerEm": css_bl - win_bl,
             }
     return dict(_METRICS_CACHE[font_path])
 
@@ -154,3 +181,26 @@ def ass_font_size_scale(
     family: str | None, catalog: dict[str, str] | None = None
 ) -> float:
     return ass_font_metrics(family, catalog)["fsScale"]
+
+
+def measure_text_width(
+    text: str,
+    family: str | None,
+    font_size: int,
+    catalog: dict[str, str] | None = None,
+) -> float | None:
+    font_path = _resolve_font_path(family, catalog)
+    size = int(font_size)
+    if not font_path or size <= 0:
+        return None
+    try:
+        from PIL import ImageFont
+
+        key = (font_path, size)
+        font = _PIL_FONT_CACHE.get(key)
+        if font is None:
+            font = ImageFont.truetype(font_path, size)
+            _PIL_FONT_CACHE[key] = font
+        return float(font.getlength(text))
+    except Exception:
+        return None

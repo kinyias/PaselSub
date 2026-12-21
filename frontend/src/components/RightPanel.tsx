@@ -1124,12 +1124,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           <input
                             type="checkbox"
                             checked={selectedSeg.strokeEnabled ?? (selectedSeg.captionStyle === 'outline')}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const curBg =
+                                selectedSeg.bgEnabled ?? (selectedSeg.captionStyle || 'box') === 'box';
                               updateStyle({
                                 strokeEnabled: e.target.checked,
-                                captionStyle: e.target.checked ? 'outline' : 'box',
-                              })
-                            }
+                                bgEnabled: curBg,
+                                captionStyle: curBg ? 'box' : 'outline',
+                              });
+                            }}
                             style={{ accentColor: 'var(--accent)' }}
                           />
                           <span className="prop-label">Viền</span>
@@ -1184,12 +1187,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                           <input
                             type="checkbox"
                             checked={selectedSeg.bgEnabled ?? ((selectedSeg.captionStyle || 'box') === 'box')}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const curStroke =
+                                selectedSeg.strokeEnabled ?? selectedSeg.captionStyle === 'outline';
                               updateStyle({
                                 bgEnabled: e.target.checked,
+                                strokeEnabled: curStroke,
                                 captionStyle: e.target.checked ? 'box' : 'outline',
-                              })
-                            }
+                              });
+                            }}
                             style={{ accentColor: 'var(--accent)' }}
                           />
                           <span className="prop-label">Nền</span>

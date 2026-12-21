@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from ..translation.prompt_utils import normalize_dual_speaker
-from .fonts import ass_font_metrics, load_font_catalog
+from .fonts import ass_font_metrics, load_font_catalog, measure_text_width
 
 
 def _js_round(val: float) -> int:
@@ -177,18 +177,20 @@ def generate_ass(
             page_spans.append((format_ass_time(cursor), format_ass_time(p_end), page))
             cursor = p_end
 
+        scale_h = float(video_h) / 720.0 if video_h > 0 else 1.0
         raw_fs = seg.get("realFontSize")
         if _is_finite(raw_fs):
             fs = _js_round(float(raw_fs))
         else:
-            base_fs = float(seg.get("fontSize") or 35)
+            base_fs = float(seg.get("fontSize") or 30)
             # Scale relative to a 720p reference height so exported subtitles match preview proportions
-            scale_h = max(0.5, float(video_h) / 720.0) if video_h > 0 else 1.0
             fs = _js_round(base_fs * scale_h)
-        ff = re.sub(r"[(),]", "", escape_ass_text(seg.get("fontFamily") or "Arial"))
-        metrics = ass_font_metrics(seg.get("fontFamily"), catalog)
+        raw_family = seg.get("fontFamily") or "Manrope"
+        ff = re.sub(r"[(),]", "", escape_ass_text(raw_family))
+        metrics = ass_font_metrics(raw_family, catalog)
         ass_fs = max(1, _js_round(fs * metrics["fsScale"]))
         top_shift = fs * metrics["topShiftPerEm"]
+        center_shift = fs * metrics.get("centerShiftPerEm", 0.0)
 
         cstyle = seg.get("captionStyle") or "box"
         bg_en = bool(seg["bgEnabled"]) if seg.get("bgEnabled") is not None else (cstyle == "box")
@@ -202,7 +204,6 @@ def generate_ass(
         lh = _js_round(seg.get("realLineHeight") or fs * 1.25)
         py = _js_round(seg["realPaddingY"] if seg.get("realPaddingY") is not None else 12)
         raw_radius = seg.get("bgRadius")
-        scale_h = max(0.5, float(video_h) / 720.0) if video_h > 0 else 1.0
         bg_radius = max(0.0, float(6 if raw_radius is None else raw_radius) * scale_h)
 
         bx = _js_round(seg["realBoxX"]) if _is_finite(seg.get("realBoxX")) else None
@@ -214,21 +215,24 @@ def generate_ass(
         # Normalized center coordinates from drag-and-drop in PreviewCanvas (0..1)
         raw_sub_x = seg.get("subX")
         raw_sub_y = seg.get("subY")
-        has_norm_pos = _is_finite(raw_sub_x) or _is_finite(raw_sub_y)
         norm_x = max(0.02, min(0.98, float(raw_sub_x))) if _is_finite(raw_sub_x) else 0.5
         norm_y = max(0.02, min(0.98, float(raw_sub_y))) if _is_finite(raw_sub_y) else 0.86
 
-        if stroke_en:
+        if stroke_en and sw_pct > 0:
             sc = hex_to_ass_color(seg.get("strokeColor") or seg.get("outlineColor") or "#000000")
             sa = hex_to_ass_color("#000000", text_op)["alpha"]
-            bord = f"\\3c{sc['color']}\\3a{sa}\\bord{max(1, _js_round(fs * (sw_pct / 100.0) / 2.0))}"
+            bord_px = max(1, _js_round(fs * (sw_pct / 100.0) / 2.0))
+            bord = f"\\3c{sc['color']}\\3a{sa}\\bord{bord_px}"
         else:
             bord = "\\bord0"
 
         if seg.get("shadowEnabled"):
             shc = hex_to_ass_color(seg.get("shadowColor") or "#000000", text_op)
-            sh_blur = float(seg.get("shadowBlur") or 20)
-            shad_tag = f"\\4c{shc['color']}\\4a{shc['alpha']}\\shad{max(1, _js_round(fs * 0.06))}\\blur{max(0.5, round(sh_blur / 20.0, 2))}"
+            sh_blur = float(seg["shadowBlur"]) if _is_finite(seg.get("shadowBlur")) else 20.0
+            shad_px = max(1, _js_round(fs * 0.06))
+            blur_val = round((sh_blur / 20.0) * scale_h, 2) if sh_blur > 0 else 0.0
+            blur_part = f"\\blur{blur_val}" if blur_val > 0 else ""
+            shad_tag = f"\\4c{shc['color']}\\4a{shc['alpha']}\\shad{shad_px}{blur_part}"
         else:
             shad_tag = "\\shad0"
 
@@ -252,53 +256,38 @@ def generate_ass(
                         f"{escape_ass_text(line)}"
                     )
             else:
-                joined = "\\N".join(escape_ass_text(ln) for ln in lines)
-                pos_tag = (
-                    f"\\an5\\pos({_js_round(norm_x * video_w)},{_js_round(norm_y * video_h)})"
-                    if has_norm_pos
-                    else "\\an2"
-                )
-                margin_v = 0 if has_norm_pos else max(24, _js_round(video_h * 0.08))
-                if bg_en and not stroke_en:
+                cx = _js_round(norm_x * video_w)
+                cy = _js_round(norm_y * video_h)
+                if bg_en:
                     bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
-                    if bg_radius > 0.5:
-                        pad_x = max(8, _js_round(fs * 0.45))
-                        pad_y = max(4, _js_round(fs * 0.25))
-                        max_chars = max((len(ln) for ln in lines), default=1)
-                        est_w = max(fs, _js_round(max_chars * fs * 0.56)) + pad_x * 2
-                        est_h = _js_round(len(lines) * lh) + pad_y * 2
-                        cx = _js_round(norm_x * video_w) if has_norm_pos else _js_round(video_w / 2.0)
-                        cy = (
-                            _js_round(norm_y * video_h)
-                            if has_norm_pos
-                            else _js_round(video_h - margin_v - est_h / 2.0)
-                        )
-                        bx0 = _js_round(cx - est_w / 2.0)
-                        by0 = _js_round(cy - est_h / 2.0)
-                        rect_path = _ass_rounded_rect_path(est_w, est_h, bg_radius)
-                        events.append(
-                            f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
-                            f"{{\\an7\\pos({bx0},{by0})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
-                            f"{rect_path}{{\\p0}}"
-                        )
-                        events.append(
-                            f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
-                            f"{{\\an5\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                            f"{joined}"
-                        )
-                    else:
-                        pad_bord = max(4, _js_round(fs * 0.28))
-                        events.append(
-                            f"Dialogue: 1,{start},{end},DefaultBox,,0,0,{margin_v},,"
-                            f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}"
-                            f"\\3c{bgc['color']}\\3a{bgc['alpha']}\\4c{bgc['color']}\\4a{bgc['alpha']}\\bord{pad_bord}\\shad0}}"
-                            f"{joined}"
-                        )
-                else:
+                    pad_x = max(2, _js_round(fs * 0.45))
+                    pad_y = max(2, _js_round(fs * 0.25))
+                    measured_w = max(
+                        (
+                            w
+                            if (w := measure_text_width(ln, raw_family, fs, catalog)) is not None
+                            else len(ln) * fs * 0.56
+                            for ln in lines
+                        ),
+                        default=float(fs),
+                    )
+                    est_w = max(fs, _js_round(measured_w)) + pad_x * 2
+                    est_h = _js_round(len(lines) * lh) + pad_y * 2
+                    bx0 = _js_round(cx - est_w / 2.0)
+                    by0 = _js_round(cy - est_h / 2.0)
+                    rect_path = _ass_rounded_rect_path(est_w, est_h, bg_radius)
                     events.append(
-                        f"Dialogue: 1,{start},{end},Default,,0,0,{margin_v},,"
-                        f"{{{pos_tag}\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                        f"{joined}"
+                        f"Dialogue: 0,{start},{end},Default,,0,0,0,,"
+                        f"{{\\an7\\pos({bx0},{by0})\\1c{bgc['color']}\\1a{bgc['alpha']}\\bord0\\shad0\\p1}}"
+                        f"{rect_path}{{\\p0}}"
+                    )
+                n_lines = len(lines)
+                for li, line in enumerate(lines):
+                    line_cy = _js_round(cy + (li - (n_lines - 1) / 2.0) * lh + center_shift)
+                    events.append(
+                        f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
+                        f"{{\\an5\\pos({cx},{line_cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
+                        f"{escape_ass_text(line)}"
                     )
 
     return "\ufeff" + "\n".join(header + events) + "\n"
