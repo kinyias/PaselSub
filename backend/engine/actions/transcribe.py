@@ -204,9 +204,9 @@ def transcribe_video(
 
                     emit_progress("diarize", {"engine": "ecapa-tdnn" if analysis_mode == "gender" else "sherpa-onnx"})
                     step_msg = (
-                        "[Transcribe] Đang phân biệt Nam/Nữ (Bước 1)..."
+                        "[Transcribe] Đang phân biệt Nam / Nữ..."
                         if analysis_mode == "gender"
-                        else "[Transcribe] Đang tách người nói & phân biệt Nam/Nữ (Bước 2)..."
+                        else "[Transcribe] Đang tách nhân vật & phân biệt Nam / Nữ..."
                     )
                     send_log(step_msg)
                     diar_res = diarize_video(

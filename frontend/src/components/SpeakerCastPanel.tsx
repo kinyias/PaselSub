@@ -137,13 +137,13 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
                 </>
               ) : hasStep1Genders ? (
                 <>
-                  <span>Bước 1 xong:</span>
+                  <span>Đã phân giới tính:</span>
                   <span style={{ color: '#8fc1ee' }}>{stats.segMale} câu nam</span>
                   <span>·</span>
                   <span style={{ color: '#f2a9c0' }}>{stats.segFemale} câu nữ</span>
                 </>
               ) : (
-                <span>Bước 1: Nam/Nữ (nhanh) · Bước 2: Tách từng vai</span>
+                <span>Phân biệt Nam / Nữ nhanh hoặc tách từng nhân vật</span>
               )}
             </div>
           </div>
@@ -168,7 +168,7 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
             style={{ height: 32, fontSize: 11.5, padding: '0 8px' }}
             disabled={!hasVideo || segments.length === 0 || busyAnalyzing}
             onClick={genderReady ? () => onAnalyzeSpeakers('gender') : onOpenSettings}
-            title="Bước 1: Chỉ phân biệt Nam/Nữ theo từng câu (nhanh, chỉ cần 16 MB)"
+            title="Phân biệt nhanh Nam / Nữ theo từng câu (~16 MB)"
           >
             <span
               className={`material-symbols-rounded${busyAnalyzing ? ' animate-spin' : ''}`}
@@ -176,7 +176,7 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
             >
               {busyAnalyzing ? 'progress_activity' : genderReady ? 'wc' : 'download'}
             </span>
-            {genderReady ? '1. Nam / Nữ' : 'Tải Bước 1'}
+            {genderReady ? 'Nam / Nữ' : 'Tải Nam / Nữ'}
           </button>
 
           <button
@@ -186,7 +186,7 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
             style={{ height: 32, fontSize: 11.5, padding: '0 8px' }}
             disabled={!hasVideo || segments.length === 0 || busyAnalyzing}
             onClick={diarizeReady ? () => onAnalyzeSpeakers('diarize') : onOpenSettings}
-            title="Bước 2 (tùy chọn): Tách từng nhân vật cụ thể, tái sử dụng kết quả Bước 1"
+            title="Tách từng nhân vật cụ thể (tái sử dụng kết quả Nam / Nữ đã có)"
           >
             <span
               className={`material-symbols-rounded${busyAnalyzing ? ' animate-spin' : ''}`}
@@ -194,13 +194,13 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
             >
               {busyAnalyzing ? 'progress_activity' : diarizeReady ? 'groups' : 'download'}
             </span>
-            {diarizeReady ? '2. Phân vai' : 'Tải Bước 2'}
+            {diarizeReady ? 'Phân vai' : 'Tải Phân vai'}
           </button>
         </div>
 
         {!genderReady && (
           <div className="speaker-notice">
-            Chưa tải model. Mở Cài đặt → Hệ thống để tải Bước 1 (~16 MB) hoặc trọn gói Phân vai (~62 MB).
+            Chưa tải model. Mở Cài đặt → Hệ thống để tải gói Nam / Nữ (~16 MB) hoặc trọn gói Phân vai (~62 MB).
           </div>
         )}
       </div>
@@ -213,14 +213,14 @@ export const SpeakerCastPanel: React.FC<SpeakerCastPanelProps> = ({
               {hasStep1Genders ? 'check_circle' : 'groups'}
             </span>
             <p className="speaker-empty-title">
-              {hasStep1Genders ? 'Đã phân giới tính (Bước 1)' : 'Chưa tách nhân vật'}
+              {hasStep1Genders ? 'Đã phân biệt giới tính' : 'Chưa tách nhân vật'}
             </p>
             <p className="speaker-empty-desc">
               {segments.length === 0
-                ? 'Hãy nhận dạng phụ đề trước, sau đó chọn Bước 1 (Nam/Nữ nhanh) hoặc Bước 2 (Phân vai chi tiết).'
+                ? 'Hãy nhận dạng phụ đề trước, sau đó chọn Nam / Nữ (nhanh) hoặc Phân vai (chi tiết).'
                 : hasStep1Genders
-                  ? `Có ${stats.segMale} câu nam và ${stats.segFemale} câu nữ. Bạn có thể tạo TTS luôn bằng cặp Giọng Nam/Nữ, hoặc bấm “2. Phân vai” nếu muốn tách riêng từng nhân vật.`
-                  : 'Bấm “1. Nam / Nữ” để gán giới tính nhanh, hoặc “2. Phân vai” để tách từng nhân vật riêng.'}
+                  ? `Có ${stats.segMale} câu nam và ${stats.segFemale} câu nữ. Bạn có thể tạo TTS bằng cặp Giọng Nam/Nữ, hoặc bấm “Phân vai” để tách riêng từng nhân vật.`
+                  : 'Chọn “Nam / Nữ” để gán giới tính nhanh, hoặc “Phân vai” để tách từng nhân vật riêng.'}
             </p>
           </div>
         ) : (

@@ -261,8 +261,8 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                     }}
                   >
                     <option value="off">Tắt (1 giọng mặc định)</option>
-                    <option value="gender">Bước 1: Chỉ phân Nam / Nữ (Nhanh)</option>
-                    <option value="diarize">Bước 2: Phân vai chi tiết + Nam / Nữ</option>
+                    <option value="gender">Chỉ phân biệt Nam / Nữ (Nhanh)</option>
+                    <option value="diarize">Tách nhân vật + Nam / Nữ</option>
                   </select>
                 </div>
 
@@ -292,7 +292,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                     className="diar-link-btn"
                     onClick={onOpenSettings}
                   >
-                    Chưa tải model — mở Cài đặt (Bước 1 chỉ 16 MB)
+                    Chưa tải model — mở Cài đặt (gói Nam / Nữ chỉ ~16 MB)
                   </button>
                 )}
 
@@ -303,7 +303,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                       className="btn--secondary"
                       style={{ height: 30, fontSize: 11, padding: '0 6px' }}
                       disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
-                      title="Bước 1: Phân biệt Nam/Nữ nhanh theo từng câu (~16 MB)"
+                      title="Phân biệt nhanh Nam / Nữ theo từng câu (~16 MB)"
                       onClick={
                         diarizationStatus && !diarizationStatus.genderReady
                           ? onOpenSettings
@@ -322,7 +322,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                       className="btn--secondary"
                       style={{ height: 30, fontSize: 11, padding: '0 6px' }}
                       disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
-                      title="Bước 2: Tách từng nhân vật cụ thể (tái sử dụng kết quả Bước 1)"
+                      title="Tách từng nhân vật cụ thể (tái sử dụng kết quả Nam / Nữ đã có)"
                       onClick={
                         diarizationStatus && !diarizationStatus.ready
                           ? onOpenSettings

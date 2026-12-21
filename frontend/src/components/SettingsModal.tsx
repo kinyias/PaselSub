@@ -432,7 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {diarizationStatus?.ready
                       ? `Đầy đủ (${formatBytes(diarizationStatus.totalSizeBytes)})`
                       : diarizationStatus?.genderReady
-                        ? `Bước 1 sẵn sàng (${formatBytes(diarizationStatus.totalSizeBytes)})`
+                        ? `Nam / Nữ sẵn sàng (${formatBytes(diarizationStatus.totalSizeBytes)})`
                         : diarizationStatus
                           ? 'Chưa tải model'
                           : 'Đang kiểm tra…'}
@@ -498,7 +498,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
                         download
                       </span>
-                      Bước 1: Nam/Nữ (~{formatBytes(diarizationStatus?.genderExpectedBytes || 16_057_697)})
+                      Tải gói Nam / Nữ (~{formatBytes(diarizationStatus?.genderExpectedBytes || 16_057_697)})
                     </button>
                   )}
                   <button
@@ -514,7 +514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {diarizationStatus?.modelsReady
                       ? 'Đã tải đủ 3 model'
                       : diarizationStatus?.genderReady
-                        ? `Bước 2: Tải thêm Phân vai (~${formatBytes(Math.max(1, (diarizationStatus?.expectedTotalBytes || 62_609_903) - (diarizationStatus?.genderExpectedBytes || 16_057_697)))})`
+                        ? `Tải thêm Phân vai (~${formatBytes(Math.max(1, (diarizationStatus?.expectedTotalBytes || 62_609_903) - (diarizationStatus?.genderExpectedBytes || 16_057_697)))})`
                         : `Tải đầy đủ (~${formatBytes(diarizationStatus?.expectedTotalBytes || 62_609_903)})`}
                   </button>
                   {diarizationStatus && diarizationStatus.totalSizeBytes > 0 && (

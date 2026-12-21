@@ -3246,8 +3246,8 @@ export default function App() {
       setDiarizationDownload(null);
       message.success(
         scope === 'gender'
-          ? 'Đã tải xong model phân biệt Nam/Nữ (Bước 1).'
-          : 'Đã tải xong toàn bộ model phân vai & Nam/Nữ.',
+          ? 'Đã tải xong model phân biệt Nam / Nữ.'
+          : 'Đã tải xong bộ model tách nhân vật & Nam / Nữ.',
       );
     } catch (err) {
       setDiarizationDownload(null);
@@ -3274,7 +3274,7 @@ export default function App() {
     const isGenderOnly = mode === 'gender';
     setTaskProgress({
       op: 'diarize',
-      title: isGenderOnly ? 'Bước 1: Phân biệt Nam / Nữ' : 'Bước 2: Tách nhân vật & Nam / Nữ',
+      title: isGenderOnly ? 'Phân biệt Nam / Nữ' : 'Tách nhân vật & Nam / Nữ',
       status: 'running',
       pct: 10,
       detail: 'Đang chuẩn bị âm thanh 16kHz...',
@@ -3324,8 +3324,8 @@ export default function App() {
       scheduleDismissTaskProgress(4000);
       message.success(
         isGenderOnly
-          ? `Hoàn tất Bước 1: ${maleN} câu nam, ${femaleN} câu nữ.`
-          : `Hoàn tất Bước 2: ${res.speakers?.length || 0} nhân vật.`,
+          ? `Hoàn tất phân giới tính: ${maleN} câu nam, ${femaleN} câu nữ.`
+          : `Đã tách xong ${res.speakers?.length || 0} nhân vật.`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Phân tích giọng nói thất bại';

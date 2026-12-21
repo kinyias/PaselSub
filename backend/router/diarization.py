@@ -151,7 +151,7 @@ async def api_analyze_speakers(req_payload: Union[AnalyzeRequest, Dict[str, Any]
     async def _on_log(msg: str) -> None:
         await ws_manager.broadcast_log(op_id, msg)
 
-    label = "phân biệt Nam/Nữ (Bước 1)" if mode == "gender" else "tách nhân vật & Nam/Nữ (Bước 2)"
+    label = "phân biệt Nam / Nữ" if mode == "gender" else "tách nhân vật & Nam / Nữ"
     await ws_manager.broadcast_log(op_id, f"[Diarization] Bắt đầu {label} cho {len(segments)} câu...")
     try:
         result = await run_action(

@@ -125,8 +125,8 @@ def diarize_video(
 
     # ── STEP 1 ONLY: Fast gender classification per segment (no sherpa-onnx diarization) ──
     if mode == "gender":
-        emit_progress("gender_classify", 50.0, f"Đang phân biệt Nam/Nữ (Bước 1) cho {len(segments)} câu...")
-        send_log(f"[Diarization] Bước 1 — Phân biệt Nam/Nữ trực tiếp (ECAPA-TDNN q8 v2) cho {len(segments)} câu...")
+        emit_progress("gender_classify", 50.0, f"Đang phân biệt Nam / Nữ cho {len(segments)} câu...")
+        send_log(f"[Diarization] Đang phân biệt Nam / Nữ (ECAPA-TDNN q8 v2) cho {len(segments)} câu...")
         updated_segments, classified = classify_all_segments_gender(
             audio_16k=audio_16k,
             segments=segments,
@@ -136,7 +136,7 @@ def diarize_video(
         audio_16k = None
         male_n = sum(1 for s in updated_segments if s.get("gender") == "nam")
         female_n = sum(1 for s in updated_segments if s.get("gender") == "nữ")
-        send_log(f"[Diarization] ✓ Hoàn tất Bước 1: {classified}/{len(updated_segments)} câu ({male_n} nam, {female_n} nữ)")
+        send_log(f"[Diarization] ✓ Hoàn tất phân biệt Nam / Nữ: {classified}/{len(updated_segments)} câu ({male_n} nam, {female_n} nữ)")
         emit_progress(
             "done",
             100.0,
@@ -152,9 +152,9 @@ def diarize_video(
     # ── STEP 2: Speaker diarization (sherpa-onnx) + reuse Step 1 probabilities when present ──
     spans: list[dict[str, Any]] = []
     if has_diar_models:
-        emit_progress("diarize", 30.0, "Đang tách người nói (Bước 2 · sherpa-onnx)...")
+        emit_progress("diarize", 30.0, "Đang tách nhân vật (sherpa-onnx)...")
         send_log(
-            f"[Diarization] Bước 2 — Tách người nói (numSpeakers={'auto' if num_clusters <= 0 else num_clusters}, threshold={threshold:.2f})..."
+            f"[Diarization] Đang tách nhân vật (numSpeakers={'auto' if num_clusters <= 0 else num_clusters}, threshold={threshold:.2f})..."
         )
         try:
             spans = run_diarization(
@@ -194,7 +194,7 @@ def diarize_video(
             )
             missing_ids = [sid for sid in unlocked_ids if sid not in cached_map]
             if cached_map:
-                send_log(f"[Diarization] Tái sử dụng kết quả Bước 1 cho {len(cached_map)}/{len(unlocked_ids)} nhân vật.")
+                send_log(f"[Diarization] Tái sử dụng kết quả giới tính cho {len(cached_map)}/{len(unlocked_ids)} nhân vật.")
             if missing_ids:
                 send_log(f"[Diarization] Chạy ECAPA-TDNN q8 v2 cho {len(missing_ids)} nhân vật...")
                 fresh_map = classify_speaker_clusters(
@@ -255,7 +255,7 @@ def diarize_video(
     summary = ", ".join(
         f"{s['name']} ({s['gender'] or '?'})" for s in speakers
     ) or "không xác định"
-    send_log(f"[Diarization] ✓ Hoàn tất Bước 2: {len(speakers)} nhân vật — {summary}")
+    send_log(f"[Diarization] ✓ Hoàn tất tách nhân vật: {len(speakers)} nhân vật — {summary}")
     emit_progress(
         "done",
         100.0,
