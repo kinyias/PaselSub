@@ -700,6 +700,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   className={`tts-mode-btn${(settings.voiceAssignMode || 'single') === 'single' ? ' active' : ''}`}
                   onClick={() => onUpdateSetting({ voiceAssignMode: 'single' })}
                 >
+                  <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                    person
+                  </span>
                   Giọng chung
                 </button>
                 <button
@@ -707,7 +710,10 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   className={`tts-mode-btn${settings.voiceAssignMode === 'speaker' ? ' active' : ''}`}
                   onClick={() => onUpdateSetting({ voiceAssignMode: 'speaker' })}
                 >
-                  Theo vai
+                  <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                    groups
+                  </span>
+                  Phân vai
                 </button>
               </div>
 
