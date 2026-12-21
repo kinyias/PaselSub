@@ -44,6 +44,8 @@ DEFAULT_OCR_SETTINGS: Dict[str, Any] = {
     "visionProvider": "auto",
     "visionModel": "",
     "autoTranslate": True,
+    "autoDetectTiming": True,
+    "timingMaxSearchSec": 45.0,
     "targetLang": "vi",
     "sourceLang": "auto",
 }
@@ -72,6 +74,12 @@ def get_ocr_settings() -> Dict[str, Any]:
     if merged["visionProvider"] not in VALID_VISION_PROVIDERS:
         merged["visionProvider"] = DEFAULT_OCR_SETTINGS["visionProvider"]
     merged["autoTranslate"] = bool(merged["autoTranslate"])
+    merged["autoDetectTiming"] = bool(merged.get("autoDetectTiming", True))
+    try:
+        max_sec = float(merged.get("timingMaxSearchSec", 45.0))
+    except (ValueError, TypeError):
+        max_sec = 45.0
+    merged["timingMaxSearchSec"] = max(5.0, min(180.0, max_sec))
     merged["visionModel"] = str(merged.get("visionModel") or "").strip()
     merged["targetLang"] = str(merged.get("targetLang") or "vi").strip() or "vi"
     merged["sourceLang"] = str(merged.get("sourceLang") or "auto").strip() or "auto"
@@ -111,6 +119,16 @@ def update_ocr_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
 
     if "autoTranslate" in patch and patch["autoTranslate"] is not None:
         current["autoTranslate"] = bool(patch["autoTranslate"])
+
+    if "autoDetectTiming" in patch and patch["autoDetectTiming"] is not None:
+        current["autoDetectTiming"] = bool(patch["autoDetectTiming"])
+
+    if "timingMaxSearchSec" in patch and patch["timingMaxSearchSec"] is not None:
+        try:
+            max_sec = float(patch["timingMaxSearchSec"])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("timingMaxSearchSec phải là số.") from exc
+        current["timingMaxSearchSec"] = max(5.0, min(180.0, max_sec))
 
     if "targetLang" in patch and patch["targetLang"] is not None:
         tl = str(patch["targetLang"]).strip()
@@ -637,6 +655,460 @@ def _normalize_model_list(raw: Any) -> List[Dict[str, str]]:
         elif isinstance(item, str) and item.strip():
             out.append({"value": item.strip(), "label": item.strip()})
     return out
+
+
+import difflib
+import os
+import subprocess
+import unicodedata
+
+import cv2
+
+def _get_fast_tiny_engine():
+    """Engine PP-OCRv6 Tiny tắt Cls (chỉ dùng nội bộ để dò thời gian siêu nhanh)."""
+    key = "tiny_fast"
+    if key in _rapidocr_engines:
+        return _rapidocr_engines[key]
+
+    with _rapidocr_lock:
+        if key in _rapidocr_engines:
+            return _rapidocr_engines[key]
+
+        from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR
+
+        logger.info("[OCR] Khởi tạo RapidOCR PP-OCRv6 tiny_fast (use_cls=False)...")
+        params = {
+            "Global.use_cls": False,
+            "Det.engine_type": EngineType.ONNXRUNTIME,
+            "Det.ocr_version": OCRVersion.PPOCRV6,
+            "Det.model_type": ModelType.TINY,
+            "Det.lang_type": LangDet.CH,
+            "Rec.engine_type": EngineType.ONNXRUNTIME,
+            "Rec.ocr_version": OCRVersion.PPOCRV6,
+            "Rec.model_type": ModelType.TINY,
+            "Rec.lang_type": LangRec.CH,
+        }
+        engine = RapidOCR(params=params)
+        _rapidocr_engines[key] = engine
+        logger.info("[OCR] RapidOCR PP-OCRv6 tiny_fast sẵn sàng.")
+        return engine
+
+
+def _resolve_ffmpeg_bin() -> str:
+    cfg = load_transcript_settings()
+    cand = str(cfg.get("ffmpegPath") or "").strip()
+    if cand and (os.path.isfile(cand) or cand == "ffmpeg"):
+        return cand
+    bundled = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "tools",
+        "ffmpeg",
+        "ffmpeg.exe",
+    )
+    if os.path.isfile(bundled):
+        return bundled
+    return "ffmpeg"
+
+
+def _normalize_text_for_match(text: str) -> str:
+    """Chuẩn hóa text để so khớp mờ (bỏ khoảng trắng và dấu câu, giữ chữ/số/CJK)."""
+    if not text:
+        return ""
+    norm = unicodedata.normalize("NFKC", str(text)).lower()
+    chars: List[str] = []
+    for ch in norm:
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "N"):
+            chars.append(ch)
+    return "".join(chars)
+
+
+def _text_similarity(ref_norm: str, cand_norm: str) -> float:
+    if not ref_norm or not cand_norm:
+        return 0.0
+    if ref_norm == cand_norm:
+        return 1.0
+    ratio = difflib.SequenceMatcher(None, ref_norm, cand_norm).ratio()
+    if len(ref_norm) >= 2 and ref_norm in cand_norm:
+        return max(ratio, 0.92)
+    if len(cand_norm) >= 2 and cand_norm in ref_norm:
+        contain = len(cand_norm) / max(1, len(ref_norm))
+        return max(ratio, min(0.9, contain * 1.05))
+    return ratio
+
+
+def _edge_signature(crop_bgr: np.ndarray) -> np.ndarray:
+    """Tạo bản đồ biên chữ chuẩn hóa (chịu lệch 1px) để lọc nhanh frame tĩnh / fallback."""
+    gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    if w > 320:
+        scale = 320.0 / w
+        gray = cv2.resize(gray, (320, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    edges = cv2.Canny(gray, 60, 160)
+    dilated = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+    return (dilated > 0).astype(np.float32)
+
+
+def _edge_similarity(sig_a: np.ndarray, sig_b: np.ndarray) -> float:
+    if sig_a.shape != sig_b.shape:
+        sig_b = cv2.resize(sig_b, (sig_a.shape[1], sig_a.shape[0]), interpolation=cv2.INTER_NEAREST)
+    denom = float(sig_a.sum() + sig_b.sum())
+    if denom <= 1e-6:
+        return 0.0
+    inter = float(np.logical_and(sig_a > 0.5, sig_b > 0.5).sum())
+    return (2.0 * inter) / denom
+
+
+def _prepare_bgr_crop_for_ocr(crop_bgr: np.ndarray) -> np.ndarray:
+    h, w = crop_bgr.shape[:2]
+    min_side = min(w, h)
+    if min_side < 48:
+        scale = min(4.0, 64.0 / max(1, min_side))
+        crop_bgr = cv2.resize(
+            crop_bgr,
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        h, w = crop_bgr.shape[:2]
+    if h < 120 or w < 240:
+        top_med = np.median(crop_bgr[0:2, :, :].reshape(-1, 3), axis=0).astype(np.uint8)
+        pad = 12
+        crop_bgr = cv2.copyMakeBorder(
+            crop_bgr,
+            pad,
+            pad,
+            pad,
+            pad,
+            cv2.BORDER_CONSTANT,
+            value=(int(top_med[0]), int(top_med[1]), int(top_med[2])),
+        )
+    return np.ascontiguousarray(crop_bgr)
+
+
+class _VideoCropReader:
+    """Đọc frame crop ROI từ video: ưu tiên OpenCV seek nhanh, fallback sang FFmpeg."""
+
+    def __init__(self, video_path: str, roi_norm: Dict[str, float]):
+        self.video_path = video_path
+        self.roi_norm = roi_norm
+        self.cap: Optional[cv2.VideoCapture] = None
+        self.fps = 25.0
+        self.duration = 0.0
+        self.width = 0
+        self.height = 0
+        self.crop_rect: Tuple[int, int, int, int] = (0, 0, 1, 1)
+        self._use_ffmpeg = False
+
+        cap = cv2.VideoCapture(video_path)
+        if cap.isOpened():
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            if w > 0 and h > 0:
+                self.cap = cap
+                self.width = w
+                self.height = h
+                self.fps = fps if fps > 0.1 else 25.0
+                self.duration = (frame_count / self.fps) if frame_count > 0 else 0.0
+                self._compute_crop_rect()
+                return
+        cap.release()
+        self._use_ffmpeg = True
+        self._probe_with_ffprobe()
+
+    def _compute_crop_rect(self) -> None:
+        rx = max(0.0, min(0.99, float(self.roi_norm.get("x", 0.0))))
+        ry = max(0.0, min(0.99, float(self.roi_norm.get("y", 0.0))))
+        rw = max(0.01, min(1.0 - rx, float(self.roi_norm.get("width", 1.0))))
+        rh = max(0.01, min(1.0 - ry, float(self.roi_norm.get("height", 1.0))))
+        x1 = max(0, min(self.width - 2, int(round(rx * self.width))))
+        y1 = max(0, min(self.height - 2, int(round(ry * self.height))))
+        x2 = max(x1 + 2, min(self.width, int(round((rx + rw) * self.width))))
+        y2 = max(y1 + 2, min(self.height, int(round((ry + rh) * self.height))))
+        self.crop_rect = (x1, y1, x2, y2)
+
+    def _probe_with_ffprobe(self) -> None:
+        ffmpeg_bin = _resolve_ffmpeg_bin()
+        ffprobe_bin = ffmpeg_bin.replace("ffmpeg.exe", "ffprobe.exe") if ffmpeg_bin.endswith("ffmpeg.exe") else "ffprobe"
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,r_frame_rate:format=duration",
+                    "-of",
+                    "json",
+                    self.video_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                info = json.loads(proc.stdout)
+                stream = (info.get("streams") or [{}])[0]
+                self.width = int(stream.get("width") or 0)
+                self.height = int(stream.get("height") or 0)
+                fmt = info.get("format") or {}
+                self.duration = float(fmt.get("duration") or 0.0)
+                rate = str(stream.get("r_frame_rate") or "")
+                if "/" in rate:
+                    num, den = rate.split("/", 1)
+                    if float(den) > 0:
+                        self.fps = float(num) / float(den)
+                if self.width > 0 and self.height > 0:
+                    self._compute_crop_rect()
+        except Exception as exc:
+            logger.warning("[OCR Timing] ffprobe fallback failed: %s", exc)
+
+    def read_crop(self, t_sec: float) -> Optional[np.ndarray]:
+        t = max(0.0, t_sec)
+        if self.duration > 0:
+            t = min(t, max(0.0, self.duration - 0.03))
+        if not self._use_ffmpeg and self.cap is not None:
+            self.cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+            ok, frame = self.cap.read()
+            if ok and frame is not None and frame.size > 0:
+                if self.width <= 0 or self.height <= 0:
+                    self.height, self.width = frame.shape[:2]
+                    self._compute_crop_rect()
+                x1, y1, x2, y2 = self.crop_rect
+                crop = frame[y1:y2, x1:x2]
+                if crop.size > 0:
+                    return np.ascontiguousarray(crop)
+            # Fall back to ffmpeg only if OpenCV failed completely
+            self._use_ffmpeg = True
+        return self._read_crop_ffmpeg(t)
+
+    def _read_crop_ffmpeg(self, t_sec: float) -> Optional[np.ndarray]:
+        if self.width <= 0 or self.height <= 0:
+            return None
+        x1, y1, x2, y2 = self.crop_rect
+        cw = max(2, x2 - x1)
+        ch = max(2, y2 - y1)
+        ffmpeg_bin = _resolve_ffmpeg_bin()
+        cmd = [
+            ffmpeg_bin,
+            "-v",
+            "error",
+            "-ss",
+            f"{t_sec:.3f}",
+            "-i",
+            self.video_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            f"crop={cw}:{ch}:{x1}:{y1}",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=10)
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            buf = np.frombuffer(proc.stdout, dtype=np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            return img
+        except Exception:
+            return None
+
+    def close(self) -> None:
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
+
+
+def detect_ocr_timing(
+    video_path: str,
+    anchor_time: float,
+    roi_norm: Dict[str, float],
+    target_text: str = "",
+    max_search_sec: Optional[float] = None,
+    precision_sec: float = 0.06,
+) -> Dict[str, Any]:
+    """
+    Dò thời gian xuất hiện (startTime) và biến mất (endTime) của text trong ROI quanh mốc anchor_time.
+    Chiến lược: Coarse Expansion + Binary Search, kết hợp:
+      - Tầng 1: So khớp biên chữ (Canny edge map, ~1ms/frame) -> bỏ qua OCR khi cảnh tĩnh.
+      - Tầng 2: PP-OCRv6 Tiny (tắt Cls) + fuzzy text match -> chịu nền chuyển động & fade.
+      - Fallback: Nếu Tiny không đọc được chữ thư pháp ở anchor_time -> so khớp biên chữ.
+    """
+    clean_path = str(video_path or "").strip()
+    if not clean_path or not os.path.isfile(clean_path):
+        raise ValueError(f"Không tìm thấy file video: {clean_path}")
+
+    t_start_wall = time.perf_counter()
+    cfg = get_ocr_settings()
+    search_limit = float(max_search_sec if max_search_sec is not None else cfg.get("timingMaxSearchSec", 45.0))
+    search_limit = max(3.0, min(180.0, search_limit))
+    prec = max(0.03, min(0.25, float(precision_sec or 0.06)))
+
+    reader = _VideoCropReader(clean_path, roi_norm)
+    try:
+        duration = reader.duration
+        if duration <= 0:
+            raise ValueError("Không đọc được thời lượng video để dò thời gian OCR.")
+
+        t0 = max(0.0, min(duration - 0.03, float(anchor_time)))
+        anchor_crop = reader.read_crop(t0)
+        if anchor_crop is None or anchor_crop.size == 0:
+            raise ValueError("Không đọc được frame tại mốc thời gian hiện tại.")
+
+        anchor_edge = _edge_signature(anchor_crop)
+        anchor_edge_sum = float(anchor_edge.sum())
+        ref_norm = _normalize_text_for_match(target_text)
+
+        # Kiểm tra xem PP-OCRv6 Tiny có đọc được text ở chính frame neo t0 không
+        fast_engine = _get_fast_tiny_engine()
+
+        def _ocr_crop_norm(crop_bgr: np.ndarray) -> str:
+            prepped = _prepare_bgr_crop_for_ocr(crop_bgr)
+            out = fast_engine(prepped)
+            txts = getattr(out, "txts", None) or ()
+            return _normalize_text_for_match(" ".join(str(x or "") for x in txts))
+
+        anchor_ocr_norm = ""
+        method = "visual_fallback"
+        if ref_norm:
+            try:
+                anchor_ocr_norm = _ocr_crop_norm(anchor_crop)
+            except Exception as exc:
+                logger.warning("[OCR Timing] Tiny OCR ở anchor thất bại: %s", exc)
+            if anchor_ocr_norm and _text_similarity(ref_norm, anchor_ocr_norm) >= 0.45:
+                method = "ocr_hybrid"
+            elif anchor_ocr_norm and len(anchor_ocr_norm) >= 2:
+                # Nếu ref_norm khác biệt (VD Vision AI đọc khác dấu/ký tự), vẫn ưu tiên ocr_hybrid nếu khớp tương đối
+                ref_norm = anchor_ocr_norm
+                method = "ocr_hybrid"
+
+        ocr_thresh = 0.50 if len(ref_norm) <= 3 else 0.58
+        edge_fast_hit = 0.86
+        edge_fallback_hit = 0.58
+
+        probe_cache: Dict[int, bool] = {}
+        probes_count = 0
+
+        def _is_text_present(t_sec: float) -> bool:
+            nonlocal probes_count
+            t_clamped = max(0.0, min(duration - 0.03, t_sec))
+            key = int(round(t_clamped / 0.02))
+            if key in probe_cache:
+                return probe_cache[key]
+
+            probes_count += 1
+            crop = reader.read_crop(t_clamped)
+            if crop is None or crop.size == 0:
+                probe_cache[key] = False
+                return False
+
+            edge = _edge_signature(crop)
+            esim = _edge_similarity(anchor_edge, edge)
+
+            if method == "visual_fallback":
+                hit = esim >= edge_fallback_hit
+                probe_cache[key] = hit
+                return hit
+
+            # Tầng 1: nếu biên chữ trùng gần như tuyệt đối với frame neo -> còn chữ ngay
+            if esim >= edge_fast_hit:
+                probe_cache[key] = True
+                return True
+
+            # Nếu vùng crop gần như trống trơn (không còn biên nét nào) -> mất chữ ngay
+            if anchor_edge_sum > 50.0 and float(edge.sum()) < anchor_edge_sum * 0.06:
+                probe_cache[key] = False
+                return False
+
+            # Tầng 2: chạy PP-OCRv6 Tiny + so khớp mềm
+            try:
+                cand_norm = _ocr_crop_norm(crop)
+                hit = _text_similarity(ref_norm, cand_norm) >= ocr_thresh
+            except Exception:
+                hit = esim >= edge_fallback_hit
+            probe_cache[key] = hit
+            return hit
+
+        # Đánh dấu frame neo t0 là HIT
+        probe_cache[int(round(t0 / 0.02))] = True
+
+        step_schedule = (0.4, 0.8, 1.6, 3.0, 5.0, 8.0, 12.0, 16.0)
+        lo_limit = max(0.0, t0 - search_limit)
+        hi_limit = min(duration - 0.03, t0 + search_limit)
+
+        def _search_direction(direction: int) -> Tuple[float, bool]:
+            """direction = -1 (tìm startTime) hoặc +1 (tìm endTime)."""
+            limit = lo_limit if direction < 0 else hi_limit
+            last_hit = t0
+            miss_t: Optional[float] = None
+            cur = t0
+            for step in step_schedule:
+                nxt = cur + direction * step
+                if (direction < 0 and nxt <= limit) or (direction > 0 and nxt >= limit):
+                    nxt = limit
+                if abs(nxt - cur) < 1e-3:
+                    break
+                if _is_text_present(nxt):
+                    last_hit = nxt
+                    cur = nxt
+                    if abs(nxt - limit) < 1e-3:
+                        break
+                else:
+                    miss_t = nxt
+                    break
+
+            if miss_t is None:
+                return round(last_hit, 2), True
+
+            # Binary search refinement between last_hit and miss_t
+            a, b = last_hit, miss_t  # a is HIT, b is MISS
+            for _ in range(7):
+                if abs(b - a) <= prec:
+                    break
+                mid = (a + b) / 2.0
+                if _is_text_present(mid):
+                    a = mid
+                else:
+                    b = mid
+            return round(a, 2), False
+
+        start_time, hit_start_bound = _search_direction(-1)
+        end_time, hit_end_bound = _search_direction(+1)
+
+        if start_time > t0:
+            start_time = round(t0, 2)
+        if end_time < t0:
+            end_time = round(t0, 2)
+        if end_time - start_time < 0.2:
+            end_time = round(min(duration, start_time + 0.5), 2)
+
+        elapsed_ms = int((time.perf_counter() - t_start_wall) * 1000)
+        return {
+            "success": True,
+            "startTime": start_time,
+            "endTime": end_time,
+            "duration": round(end_time - start_time, 2),
+            "anchorTime": round(t0, 2),
+            "videoDuration": round(duration, 2),
+            "method": method,
+            "probes": probes_count,
+            "hitStartBoundary": hit_start_bound and start_time > 0.05,
+            "hitEndBoundary": hit_end_bound and end_time < (duration - 0.1),
+            "elapsedMs": elapsed_ms,
+        }
+    finally:
+        reader.close()
 
 
 def get_ocr_status() -> Dict[str, Any]:

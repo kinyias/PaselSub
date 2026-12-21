@@ -55,7 +55,12 @@ interface RightPanelProps {
   onChangeOverlayImage?: (id: string) => void;
   // Docked OCR Result tab
   ocr?: OcrToolController;
-  onInsertOcrOverlays?: (text: string, roi: OcrRoiPct | null, withBlur: boolean) => void;
+  onInsertOcrOverlays?: (
+    text: string,
+    roi: OcrRoiPct | null,
+    withBlur: boolean,
+    timingRange?: { startTime: number; endTime: number } | null,
+  ) => void;
   onScanFullFrameOcr?: () => void;
 }
 
@@ -324,6 +329,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <OcrResultPanel
           ocr={ocr}
           hasVideo={hasVideo}
+          onSeek={onSeek}
           onScanFullFrame={() => onScanFullFrameOcr?.()}
           onToggleDrawMode={() => {
             if (!hasVideo) return;
@@ -337,7 +343,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               return;
             }
             ocr.setDrawMode(false);
-            onInsertOcrOverlays?.(text, ocr.lastRoiPct, withBlur);
+            onInsertOcrOverlays?.(
+              text,
+              ocr.lastRoiPct,
+              withBlur,
+              ocr.timing ? { startTime: ocr.timing.startTime, endTime: ocr.timing.endTime } : null,
+            );
             ocr.setMessage({
               mode: 'ok',
               text: withBlur ? 'Đã chèn vùng che mờ + lớp chữ.' : 'Đã chèn lớp chữ lên video.',

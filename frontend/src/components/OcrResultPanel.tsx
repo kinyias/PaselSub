@@ -8,6 +8,7 @@ interface OcrResultPanelProps {
   onScanFullFrame: () => void;
   onToggleDrawMode: () => void;
   onInsert: (withBlur: boolean) => void;
+  onSeek?: (time: number) => void;
 }
 
 const MODEL_TIERS: Array<{ key: OcrModelSize; title: string; sub: string }> = [
@@ -39,9 +40,11 @@ export const OcrResultPanel: React.FC<OcrResultPanelProps> = ({
   onScanFullFrame,
   onToggleDrawMode,
   onInsert,
+  onSeek,
 }) => {
   const {
     busy,
+    detectingTiming,
     drawMode,
     status,
     settings,
@@ -50,6 +53,7 @@ export const OcrResultPanel: React.FC<OcrResultPanelProps> = ({
     resultMeta,
     originalText,
     translatedText,
+    timing,
     message,
   } = ocr;
 
@@ -375,6 +379,24 @@ export const OcrResultPanel: React.FC<OcrResultPanelProps> = ({
                 </span>
               </label>
             </div>
+            <div className="ez-toggle-row" style={{ padding: 0 }}>
+              <span className="ez-toggle-title" style={{ fontSize: 11.5 }}>
+                Tự dò thời gian xuất hiện
+              </span>
+              <label
+                className="ez-switch"
+                title="Dùng PP-OCRv6 Tiny + so khớp biên để tự dò mốc start/end trên timeline"
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.autoDetectTiming ?? true}
+                  onChange={(e) => ocr.updateSettings({ autoDetectTiming: e.target.checked })}
+                />
+                <span className="ez-switch-track">
+                  <span className="ez-switch-thumb" />
+                </span>
+              </label>
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                 Dịch sang
@@ -562,6 +584,133 @@ export const OcrResultPanel: React.FC<OcrResultPanelProps> = ({
                 placeholder="Tắt tự dịch hoặc nhấn 'Dịch' khi cần…"
                 style={{ resize: 'vertical', minHeight: 72, lineHeight: 1.45, fontSize: 12 }}
               />
+            </div>
+
+            {/* Timing range detection */}
+            <div
+              style={{
+                background: 'rgba(255,255,255,0.02)',
+                border: '1px solid var(--border-2)',
+                borderRadius: 8,
+                padding: 8,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
+              >
+                <label className="prop-label" style={{ margin: 0 }}>
+                  Thời gian hiển thị
+                  {timing?.method && timing.method !== 'manual' && (
+                    <span style={{ color: 'var(--faint)', fontWeight: 500, marginLeft: 5, textTransform: 'none' }}>
+                      {timing.method === 'ocr_hybrid' ? 'OCR' : 'Edge'}
+                      {timing.elapsedMs ? ` · ${timing.elapsedMs >= 1000 ? `${(timing.elapsedMs / 1000).toFixed(1)}s` : `${timing.elapsedMs}ms`}` : ''}
+                    </span>
+                  )}
+                </label>
+                <button
+                  type="button"
+                  className="ocr-panel-mini-btn"
+                  disabled={busy || detectingTiming || !hasVideo}
+                  onClick={() => ocr.runDetectTiming()}
+                  title="Dò lại mốc xuất hiện / biến mất của chữ trên video"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span
+                    className={`material-symbols-rounded${detectingTiming ? ' ez-update-spin' : ''}`}
+                    style={{ fontSize: 13 }}
+                  >
+                    {detectingTiming ? 'progress_activity' : 'manage_search'}
+                  </span>
+                  <span>{detectingTiming ? 'Đang dò…' : 'Dò thời gian'}</span>
+                </button>
+              </div>
+
+              {timing ? (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 5 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                      <input
+                        type="number"
+                        step={0.05}
+                        min={0}
+                        className="studio-input"
+                        value={timing.startTime}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v)) ocr.setTimingRange(v, Math.max(v + 0.1, timing.endTime));
+                        }}
+                        style={{ fontFamily: 'var(--mono)', fontSize: 11, padding: '3px 6px' }}
+                        aria-label="Mốc bắt đầu (giây)"
+                      />
+                      {onSeek && (
+                        <button
+                          type="button"
+                          className="ocr-panel-mini-btn"
+                          title="Nhảy tới mốc bắt đầu"
+                          onClick={() => onSeek(timing.startTime)}
+                          style={{ padding: 3 }}
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                            first_page
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11 }}>→</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                      <input
+                        type="number"
+                        step={0.05}
+                        min={0}
+                        className="studio-input"
+                        value={timing.endTime}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v)) ocr.setTimingRange(Math.min(timing.startTime, v - 0.1), v);
+                        }}
+                        style={{ fontFamily: 'var(--mono)', fontSize: 11, padding: '3px 6px' }}
+                        aria-label="Mốc kết thúc (giây)"
+                      />
+                      {onSeek && (
+                        <button
+                          type="button"
+                          className="ocr-panel-mini-btn"
+                          title="Nhảy tới mốc kết thúc"
+                          onClick={() => onSeek(timing.endTime)}
+                          style={{ padding: 3 }}
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                            last_page
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--muted)' }}>
+                    <span>Thời lượng: {Math.max(0, timing.endTime - timing.startTime).toFixed(2)}s</span>
+                    {timing.probes !== undefined && <span>{timing.probes} frame</span>}
+                  </div>
+                  {(timing.hitStartBoundary || timing.hitEndBoundary) && (
+                    <div style={{ fontSize: 10, color: '#f5d88b' }}>
+                      Chữ vẫn còn ở giới hạn dò — hãy kiểm tra hoặc chỉnh tay nếu cần.
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ fontSize: 10.5, color: 'var(--faint)' }}>
+                  {detectingTiming
+                    ? 'Đang quét nhanh quanh mốc hiện tại…'
+                    : 'Chưa có mốc dò — khi chèn sẽ mặc định 5s từ vị trí hiện tại.'}
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>

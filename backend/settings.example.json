@@ -48,6 +48,8 @@
         "visionProvider": "auto",
         "visionModel": "",
         "autoTranslate": true,
+        "autoDetectTiming": true,
+        "timingMaxSearchSec": 45.0,
         "targetLang": "vi",
         "sourceLang": "auto"
     }

@@ -10,8 +10,31 @@ export interface OcrSettings {
   visionProvider: OcrVisionProvider;
   visionModel: string;
   autoTranslate: boolean;
+  autoDetectTiming?: boolean;
+  timingMaxSearchSec?: number;
   targetLang: string;
   sourceLang: string;
+}
+
+export interface OcrVideoRoiNorm {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OcrTimingResponse {
+  success: boolean;
+  startTime: number;
+  endTime: number;
+  duration: number;
+  anchorTime: number;
+  videoDuration: number;
+  method: 'ocr_hybrid' | 'visual_fallback';
+  probes: number;
+  hitStartBoundary: boolean;
+  hitEndBoundary: boolean;
+  elapsedMs: number;
 }
 
 export interface OcrVisionProviderInfo {

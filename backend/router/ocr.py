@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field
 
 from service.ocr_service import (
+    detect_ocr_timing,
     get_ocr_settings,
     get_ocr_status,
     preload_rapidocr,
@@ -55,6 +56,18 @@ class OcrTranslateRequest(BaseModel):
     sourceLang: Optional[str] = None
     visionProvider: Optional[str] = None
     visionModel: Optional[str] = None
+
+
+class OcrDetectTimingRequest(BaseModel):
+    videoPath: str
+    anchorTime: float
+    roi: Dict[str, float] = Field(
+        ...,
+        description="Normalized ROI relative to native video dimensions: {x, y, width, height} in [0..1]",
+    )
+    targetText: str = ""
+    maxSearchSec: Optional[float] = None
+    precisionSec: float = 0.06
 
 
 def _decode_base64_image(raw: str) -> bytes:
@@ -215,4 +228,24 @@ async def api_ocr_translate(req: OcrTranslateRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error("[OCR] Lỗi dịch OCR text: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/detect-timing", summary="Dò thời gian xuất hiện và biến mất của text OCR")
+async def api_ocr_detect_timing(req: OcrDetectTimingRequest):
+    try:
+        res = await asyncio.to_thread(
+            detect_ocr_timing,
+            video_path=req.videoPath,
+            anchor_time=req.anchorTime,
+            roi_norm=req.roi,
+            target_text=req.targetText,
+            max_search_sec=req.maxSearchSec,
+            precision_sec=req.precisionSec,
+        )
+        return res
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("[OCR] Lỗi dò thời gian OCR: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

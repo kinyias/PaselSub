@@ -304,20 +304,28 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       const isLargeFull = !selInFrame && maxSide > 1280;
       const dataUrl = isLargeFull ? off.toDataURL('image/jpeg', 0.94) : off.toDataURL('image/png');
+      const videoRoiNorm = {
+        x: Math.max(0, Math.min(0.99, sx / vw)),
+        y: Math.max(0, Math.min(0.99, sy / vh)),
+        width: Math.max(0.01, Math.min(1 - sx / vw, sw / vw)),
+        height: Math.max(0.01, Math.min(1 - sy / vh, sh / vh)),
+      };
       return {
         dataUrl,
         roiPct: selInFrame ? roiPct : { x: 10, y: 12, width: 80, height: 18 },
+        videoRoiNorm,
+        anchorTime: Number.isFinite(video.currentTime) ? video.currentTime : currentTime,
       };
     },
-    [aspectRatio],
+    [aspectRatio, currentTime],
   );
 
   const triggerOcrScan = useCallback(
     (selInFrame: { x: number; y: number; w: number; h: number } | null) => {
       if (!ocr) return;
       try {
-        const { dataUrl, roiPct } = cropVideoForOcr(selInFrame);
-        ocr.runExtract(dataUrl, roiPct);
+        const { dataUrl, roiPct, videoRoiNorm, anchorTime } = cropVideoForOcr(selInFrame);
+        ocr.runExtract(dataUrl, roiPct, videoRoiNorm, anchorTime, videoPath);
       } catch (err) {
         ocr.setMessage({
           mode: 'error',
@@ -325,7 +333,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         });
       }
     },
-    [cropVideoForOcr, ocr],
+    [cropVideoForOcr, ocr, videoPath],
   );
 
   useEffect(() => {

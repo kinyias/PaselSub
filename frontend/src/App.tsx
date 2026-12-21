@@ -2964,12 +2964,17 @@ export default function App() {
     text: string,
     roi: { x: number; y: number; width: number; height: number } | null,
     withBlur: boolean,
+    timingRange?: { startTime: number; endTime: number } | null,
   ) => {
     const clean = text.trim();
     if (!clean) return;
     const dur = mediaInfo?.duration || 30;
-    const start = Math.max(0, Math.min(currentTime, Math.max(0, dur - 0.5)));
-    const end = Math.min(dur, start + 5);
+    const start = timingRange
+      ? Math.max(0, Math.min(Math.max(0, dur - 0.1), timingRange.startTime))
+      : Math.max(0, Math.min(currentTime, Math.max(0, dur - 0.5)));
+    const end = timingRange
+      ? Math.max(start + 0.1, Math.min(dur, timingRange.endTime))
+      : Math.min(dur, start + 5);
     const x = roi ? Math.max(0, Math.min(90, Number(roi.x.toFixed(2)))) : 20;
     const y = roi ? Math.max(0, Math.min(94, Number(roi.y.toFixed(2)))) : 12;
     const width = roi ? Math.max(10, Math.min(100 - x, Number(roi.width.toFixed(2)))) : 60;

@@ -9,7 +9,9 @@ import type {
   OcrModelSize,
   OcrSettings,
   OcrStatus,
+  OcrTimingResponse,
   OcrTranslateResponse,
+  OcrVideoRoiNorm,
   OcrVisionProvider,
   Segment,
   SpeakerProfile,
@@ -370,4 +372,12 @@ export const api = {
     visionProvider?: OcrVisionProvider;
     visionModel?: string;
   }) => postJson<OcrTranslateResponse>('/api/ocr/translate', payload),
+  detectOcrTiming: (payload: {
+    videoPath: string;
+    anchorTime: number;
+    roi: OcrVideoRoiNorm;
+    targetText?: string;
+    maxSearchSec?: number;
+    precisionSec?: number;
+  }) => postJson<OcrTimingResponse>('/api/ocr/detect-timing', payload),
 };
