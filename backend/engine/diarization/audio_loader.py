@@ -48,20 +48,17 @@ def extract_wav_16k(
     out_wav_path: str,
     video_segments: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Extract denoised 16kHz mono PCM16 WAV (falls back to raw extract on filter error)."""
-    denoise_args = _to_wav_s16_args(build_denoise_args(media_path, out_wav_path, video_segments))
+    """Extract clean 16kHz mono PCM16 WAV without aggressive afftdn noise suppression.
+
+    Neural diarization and ECAPA-TDNN gender models are trained on natural audio;
+    aggressive spectral denoising (`afftdn`) clips dramatic speech and hurts recall.
+    """
+    raw_args = _to_wav_s16_args(build_raw_extract_args(media_path, out_wav_path, video_segments))
     try:
-        _run_ffmpeg(ffmpeg_bin, denoise_args)
+        _run_ffmpeg(ffmpeg_bin, raw_args)
         return out_wav_path
-    except Exception as denoise_err:
-        raw_args = _to_wav_s16_args(build_raw_extract_args(media_path, out_wav_path, video_segments))
-        try:
-            _run_ffmpeg(ffmpeg_bin, raw_args)
-            return out_wav_path
-        except Exception as raw_err:
-            raise RuntimeError(
-                f"Không tách được audio 16kHz WAV. Lọc ồn lỗi: {denoise_err}; tách thô lỗi: {raw_err}"
-            ) from raw_err
+    except Exception as raw_err:
+        raise RuntimeError(f"Không tách được audio 16kHz WAV: {raw_err}") from raw_err
 
 
 def _read_wav_s16_mono(wav_path: str) -> tuple[np.ndarray, int, int, int]:

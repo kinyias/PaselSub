@@ -202,7 +202,6 @@ def transcribe_video(
                     send_log("[Transcribe] Đang tách người nói & phân biệt Nam/Nữ...")
                     diar_res = diarize_video(
                         {
-                            "audioPath": denoised_path if os.path.exists(denoised_path) else str(video_path),
                             "videoPath": str(video_path),
                             "segments": out_segments,
                             "numSpeakers": data.get("numSpeakers"),

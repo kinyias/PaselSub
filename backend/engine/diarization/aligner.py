@@ -17,7 +17,7 @@ SPEAKER_PALETTE: list[str] = [
 ]
 
 MIXED_RATIO_THRESHOLD = 0.30
-NEAREST_FALLBACK_SEC = 0.50
+NEAREST_FALLBACK_SEC = 0.75
 
 
 def pick_sample_window(segments: list[dict[str, Any]]) -> tuple[float | None, float | None]:
