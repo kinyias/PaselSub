@@ -1805,6 +1805,72 @@ select option:checked {
   opacity: 0.35;
 }
 
+.tl-sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--canvas-bg);
+  flex-shrink: 0;
+}
+
+.tl-ov-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tl-ov-handle::after {
+  content: "";
+  width: 2px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  transition: background 0.12s ease, height 0.12s ease;
+}
+.tl-ov-handle:hover::after,
+.tl-selected .tl-ov-handle::after,
+.tl-ov-dragging .tl-ov-handle::after {
+  background: var(--accent);
+  height: 14px;
+}
+.tl-ov-handle-l {
+  left: 0;
+}
+.tl-ov-handle-r {
+  right: 0;
+}
+.tl-ov-dragging {
+  z-index: 12;
+  filter: brightness(1.12);
+}
+.tl-ov-time-badge {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  background: rgba(14, 14, 13, 0.92);
+  color: var(--accent);
+  border: 1px solid var(--acc-brd);
+  border-radius: 4px;
+  padding: 1px 5px;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 35;
+}
+.tl-snap-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 28;
+  opacity: 0.85;
+}
+
 #playhead-stick {
   position: absolute;
   top: 0;
@@ -1843,9 +1909,27 @@ select option:checked {
 }
 
 #timeline-scroll-container {
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }
 #timeline-scroll-container::-webkit-scrollbar {
+  width: 5px;
+  height: 0;
+}
+#timeline-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+#timeline-scroll-container::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+#timeline-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+#timeline-labels-scroll {
+  scrollbar-width: none;
+}
+#timeline-labels-scroll::-webkit-scrollbar {
   display: none;
 }
 #timeline-horizontal-scrollbar {

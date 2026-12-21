@@ -43,6 +43,7 @@ interface TimelinePanelProps {
   overlays?: OverlayItem[];
   selectedOverlayId?: string | null;
   onSelectOverlay?: (id: string | null) => void;
+  onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
   // Multi-select (marquee)
   selectedSegmentIds?: string[];
   selectedOverlayIds?: string[];
@@ -95,6 +96,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   overlays = [],
   selectedOverlayId = null,
   onSelectOverlay,
+  onUpdateOverlay,
   selectedSegmentIds = [],
   selectedOverlayIds = [],
   onMarqueeSelect,
@@ -234,22 +236,42 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const scrubbingRef = useRef(false);
   const scrubCleanupRef = useRef<(() => void) | null>(null);
   const thumbDragCleanupRef = useRef<(() => void) | null>(null);
+  const ovDragCleanupRef = useRef<(() => void) | null>(null);
+  const labelsScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportW, setViewportW] = useState(900);
+  const [ovDragState, setOvDragState] = useState<{
+    id: string;
+    mode: 'move' | 'resize-l' | 'resize-r';
+    startTime: number;
+    endTime: number;
+    snapTime: number | null;
+  } | null>(null);
 
   const safeDur = useMemo(() => {
     const segMax = segments.reduce((m, s) => Math.max(m, s.endTime || 0, s.plannedEnd || 0), 0);
-    return Math.max(12, duration || 0, segMax + 2);
-  }, [segments, duration]);
+    const ovMax = overlays.reduce((m, o) => Math.max(m, o.endTime || 0), 0);
+    return Math.max(12, duration || 0, segMax + 2, ovMax + 2);
+  }, [segments, overlays, duration]);
 
   const pxPerSecRef = useRef(pxPerSec);
   const safeDurRef = useRef(safeDur);
   const onSeekRef = useRef(onSeek);
+  const onUpdateOverlayRef = useRef(onUpdateOverlay);
+  const segmentsRef = useRef(segments);
+  const overlaysRef = useRef(overlays);
+  const currentTimeRef = useRef(currentTime);
+  const durationRef = useRef(duration);
   pxPerSecRef.current = pxPerSec;
   safeDurRef.current = safeDur;
   onSeekRef.current = onSeek;
+  onUpdateOverlayRef.current = onUpdateOverlay;
+  segmentsRef.current = segments;
+  overlaysRef.current = overlays;
+  currentTimeRef.current = currentTime;
+  durationRef.current = duration;
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -270,6 +292,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     return () => {
       scrubCleanupRef.current?.();
       thumbDragCleanupRef.current?.();
+      ovDragCleanupRef.current?.();
     };
   }, []);
 
@@ -364,6 +387,179 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     };
 
     scrubCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const startOverlayDrag = (
+    e: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>,
+    ov: OverlayItem,
+    mode: 'move' | 'resize-l' | 'resize-r',
+  ) => {
+    if (e.button !== 0 || !onUpdateOverlayRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectOverlay?.(ov.id);
+
+    ovDragCleanupRef.current?.();
+
+    const MIN_DUR = 0.2;
+    const maxTime = durationRef.current > 0 ? durationRef.current : safeDurRef.current;
+    const origStart = ov.startTime;
+    const origEnd = Math.max(origStart + MIN_DUR, ov.endTime);
+    const origDur = origEnd - origStart;
+    const startClientX = e.clientX;
+    const startScrollLeft = scrollContainerRef.current?.scrollLeft ?? 0;
+
+    const snapTargetsSet = new Set<number>([0, currentTimeRef.current, maxTime]);
+    for (const seg of segmentsRef.current) {
+      snapTargetsSet.add(seg.startTime);
+      snapTargetsSet.add(seg.endTime);
+    }
+    for (const other of overlaysRef.current) {
+      if (other.id === ov.id) continue;
+      snapTargetsSet.add(other.startTime);
+      snapTargetsSet.add(other.endTime);
+    }
+    const snapTargets = Array.from(snapTargetsSet).filter((t) => Number.isFinite(t));
+
+    const snapValue = (t: number, disableSnap: boolean): { value: number; snapped: number | null } => {
+      if (disableSnap) return { value: t, snapped: null };
+      const threshold = 7 / Math.max(1, pxPerSecRef.current);
+      let best: number | null = null;
+      let bestDist = threshold;
+      for (const target of snapTargets) {
+        const d = Math.abs(target - t);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = target;
+        }
+      }
+      return best !== null ? { value: best, snapped: best } : { value: t, snapped: null };
+    };
+
+    let lastClientX = e.clientX;
+    let lastAltKey = e.altKey;
+    let moved = false;
+    let rafId = 0;
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = mode === 'move' ? 'grabbing' : 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    const autoScrollIfNeeded = (clientX: number) => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const edge = 28;
+      if (clientX < rect.left + edge) {
+        const strength = Math.min(1, (rect.left + edge - clientX) / 80);
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft - Math.max(4, strength * 24));
+      } else if (clientX > rect.right - edge) {
+        const strength = Math.min(1, (clientX - (rect.right - edge)) / 80);
+        scroller.scrollLeft = Math.min(
+          Math.max(0, scroller.scrollWidth - scroller.clientWidth),
+          scroller.scrollLeft + Math.max(4, strength * 24),
+        );
+      }
+    };
+
+    const flush = () => {
+      rafId = 0;
+      const scroller = scrollContainerRef.current;
+      if (moved) autoScrollIfNeeded(lastClientX);
+      const scrollDelta = (scroller?.scrollLeft ?? startScrollLeft) - startScrollLeft;
+      const dxPx = lastClientX - startClientX + scrollDelta;
+      if (!moved && Math.abs(dxPx) <= 3) return;
+      moved = true;
+
+      const dt = dxPx / Math.max(1, pxPerSecRef.current);
+      let nextStart = origStart;
+      let nextEnd = origEnd;
+      let snapTime: number | null = null;
+
+      if (mode === 'move') {
+        const maxStart = Math.max(0, maxTime - origDur);
+        const rawStart = Math.max(0, Math.min(maxStart, origStart + dt));
+        const sL = snapValue(rawStart, lastAltKey);
+        const sR = snapValue(rawStart + origDur, lastAltKey);
+        const distL = sL.snapped !== null ? Math.abs(sL.snapped - rawStart) : Infinity;
+        const distR = sR.snapped !== null ? Math.abs(sR.snapped - (rawStart + origDur)) : Infinity;
+        if (sL.snapped !== null && distL <= distR && sL.snapped >= 0 && sL.snapped <= maxStart) {
+          nextStart = sL.snapped;
+          snapTime = sL.snapped;
+        } else if (sR.snapped !== null && sR.snapped - origDur >= 0 && sR.snapped - origDur <= maxStart) {
+          nextStart = sR.snapped - origDur;
+          snapTime = sR.snapped;
+        } else {
+          nextStart = rawStart;
+        }
+        nextEnd = nextStart + origDur;
+      } else if (mode === 'resize-l') {
+        const rawStart = Math.max(0, Math.min(origEnd - MIN_DUR, origStart + dt));
+        const s = snapValue(rawStart, lastAltKey);
+        nextStart = Math.max(0, Math.min(origEnd - MIN_DUR, s.value));
+        snapTime = s.snapped !== null && Math.abs(s.snapped - nextStart) < 1e-4 ? s.snapped : null;
+        nextEnd = origEnd;
+      } else {
+        const rawEnd = Math.max(origStart + MIN_DUR, Math.min(maxTime, origEnd + dt));
+        const s = snapValue(rawEnd, lastAltKey);
+        nextEnd = Math.max(origStart + MIN_DUR, Math.min(maxTime, s.value));
+        snapTime = s.snapped !== null && Math.abs(s.snapped - nextEnd) < 1e-4 ? s.snapped : null;
+        nextStart = origStart;
+      }
+
+      const rStart = Number(nextStart.toFixed(3));
+      const rEnd = Number(nextEnd.toFixed(3));
+      setOvDragState({ id: ov.id, mode, startTime: rStart, endTime: rEnd, snapTime });
+      onUpdateOverlayRef.current?.(ov.id, { startTime: rStart, endTime: rEnd });
+    };
+
+    const onMove = (mv: MouseEvent) => {
+      lastClientX = mv.clientX;
+      lastAltKey = mv.altKey;
+      if (!rafId) rafId = window.requestAnimationFrame(flush);
+    };
+
+    const cleanup = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      ovDragCleanupRef.current = null;
+      setOvDragState(null);
+    };
+
+    const onUp = (up: MouseEvent | FocusEvent) => {
+      if (up instanceof MouseEvent) {
+        lastClientX = up.clientX;
+        lastAltKey = up.altKey;
+      }
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        flush();
+      }
+      const didMove = moved;
+      cleanup();
+      if (didMove) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      } else {
+        onSeekRef.current(ov.startTime);
+      }
+    };
+
+    ovDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     window.addEventListener('blur', onUp);
@@ -740,93 +936,103 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           className="flex flex-col select-none shrink-0 min-h-0"
           style={{ width: 64, borderRight: '1px solid var(--oc-border)', background: 'transparent' }}
         >
-          <div style={{ height: 24, flexShrink: 0 }} />
-          <div style={{ height: 15, flexShrink: 0 }} />
+          <div style={{ height: 39, flexShrink: 0, borderBottom: '1px solid #141414' }} />
 
-          {overlays.length > 0 &&
-            [...overlays]
-              .sort((a, b) => (b.layer || 1) - (a.layer || 1))
-              .map((ov) => {
-                const iconByType: Record<OverlayItem['type'], string> = {
-                  text: 'title',
-                  rect: 'crop_square',
-                  image: 'image',
-                  blur: 'blur_on',
-                };
-                const colorByType: Record<OverlayItem['type'], string> = {
-                  text: '#5dbaa0',
-                  rect: '#ba8f5d',
-                  image: '#5d93ba',
-                  blur: '#ba5d7a',
-                };
-                const isSel = ov.id === selectedOverlayId;
-                return (
-                  <div
-                    key={ov.id}
-                    className="tl-track-label"
-                    style={{
-                      height: 30,
-                      cursor: 'pointer',
-                      background: isSel ? 'rgba(226, 180, 81, 0.08)' : undefined,
-                      opacity: ov.visible === false ? 0.45 : 1,
-                    }}
-                    title={`Layer ${ov.layer || 1} · ${ov.label || ov.type}`}
-                    onClick={() => onSelectOverlay?.(ov.id)}
-                  >
-                    <span
-                      className="material-symbols-rounded"
-                      style={{ fontSize: 14, color: colorByType[ov.type] || 'var(--muted)' }}
+          <div
+            ref={labelsScrollRef}
+            id="timeline-labels-scroll"
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col"
+            onScroll={(e) => {
+              const sc = scrollContainerRef.current;
+              if (sc && sc.scrollTop !== e.currentTarget.scrollTop) {
+                sc.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+          >
+            {overlays.length > 0 &&
+              [...overlays]
+                .sort((a, b) => (b.layer || 1) - (a.layer || 1))
+                .map((ov) => {
+                  const iconByType: Record<OverlayItem['type'], string> = {
+                    text: 'title',
+                    rect: 'crop_square',
+                    image: 'image',
+                    blur: 'blur_on',
+                  };
+                  const colorByType: Record<OverlayItem['type'], string> = {
+                    text: '#5dbaa0',
+                    rect: '#ba8f5d',
+                    image: '#5d93ba',
+                    blur: '#ba5d7a',
+                  };
+                  const isSel = ov.id === selectedOverlayId;
+                  return (
+                    <div
+                      key={ov.id}
+                      className="tl-track-label"
+                      style={{
+                        height: 30,
+                        cursor: 'pointer',
+                        background: isSel ? 'rgba(226, 180, 81, 0.08)' : undefined,
+                        opacity: ov.visible === false ? 0.45 : 1,
+                      }}
+                      title={`Layer ${ov.layer || 1} · ${ov.label || ov.type}`}
+                      onClick={() => onSelectOverlay?.(ov.id)}
                     >
-                      {iconByType[ov.type] || 'layers'}
-                    </span>
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: isSel ? 'var(--accent)' : 'var(--faint)' }}>
-                      L{ov.layer || 1}
-                    </span>
-                  </div>
-                );
-              })}
+                      <span
+                        className="material-symbols-rounded"
+                        style={{ fontSize: 14, color: colorByType[ov.type] || 'var(--muted)' }}
+                      >
+                        {iconByType[ov.type] || 'layers'}
+                      </span>
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: isSel ? 'var(--accent)' : 'var(--faint)' }}>
+                        L{ov.layer || 1}
+                      </span>
+                    </div>
+                  );
+                })}
 
-          <div className="tl-track-label" style={{ height: 38 }}>
-            <span
-              role="button"
-              tabIndex={0}
-              className={`tl-label-toggle${!showSubtitles ? ' muted' : ''}`}
-              title="Ẩn/hiện phụ đề"
-              onClick={onToggleSubtitles}
-            >
-              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-                {showSubtitles ? 'visibility' : 'visibility_off'}
+            <div className="tl-track-label" style={{ height: 38 }}>
+              <span
+                role="button"
+                tabIndex={0}
+                className={`tl-label-toggle${!showSubtitles ? ' muted' : ''}`}
+                title="Ẩn/hiện phụ đề"
+                onClick={onToggleSubtitles}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                  {showSubtitles ? 'visibility' : 'visibility_off'}
+                </span>
               </span>
-            </span>
-            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-              subtitles
-            </span>
-          </div>
-
-          <div className="tl-track-label" style={{ height: 38 }}>
-            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-              movie
-            </span>
-          </div>
-
-          <div className="tl-track-label" style={{ height: 38 }}>
-            <span
-              role="button"
-              tabIndex={0}
-              className={`tl-label-toggle${muteTts ? ' muted' : ''}`}
-              title="Bật/tắt track TTS"
-              onClick={onToggleMuteTts}
-            >
               <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-                {muteTts ? 'volume_off' : 'volume_up'}
+                subtitles
               </span>
-            </span>
-            <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-              record_voice_over
-            </span>
+            </div>
+
+            <div className="tl-track-label" style={{ height: 38 }}>
+              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                movie
+              </span>
+            </div>
+
+            <div className="tl-track-label" style={{ height: 38 }}>
+              <span
+                role="button"
+                tabIndex={0}
+                className={`tl-label-toggle${muteTts ? ' muted' : ''}`}
+                title="Bật/tắt track TTS"
+                onClick={onToggleMuteTts}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                  {muteTts ? 'volume_off' : 'volume_up'}
+                </span>
+              </span>
+              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                record_voice_over
+              </span>
+            </div>
           </div>
 
-          <div style={{ flex: 1 }} />
           <div style={{ height: 11, flexShrink: 0 }} />
         </div>
 
@@ -835,15 +1041,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           <div
             ref={scrollContainerRef}
             id="timeline-scroll-container"
-            className="flex-1 min-w-0 min-h-0 overflow-x-auto overflow-y-hidden flex flex-col"
+            className="flex-1 min-w-0 min-h-0 overflow-x-auto overflow-y-auto flex flex-col"
             onScroll={(e) => {
               setScrollLeft(e.currentTarget.scrollLeft);
               setViewportW(e.currentTarget.clientWidth);
+              const lbl = labelsScrollRef.current;
+              if (lbl && lbl.scrollTop !== e.currentTarget.scrollTop) {
+                lbl.scrollTop = e.currentTarget.scrollTop;
+              }
             }}
           >
             <div
               ref={trackAreaRef}
-              style={{ width: trackWidth, minWidth: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column', userSelect: 'none' }}
+              style={{ width: trackWidth, minWidth: '100%', minHeight: '100%', position: 'relative', display: 'flex', flexDirection: 'column', userSelect: 'none' }}
               onPointerDown={handleMarqueePointerDown}
               onPointerMove={handleMarqueePointerMove}
               onPointerUp={handleMarqueePointerUp}
@@ -871,33 +1081,34 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   }}
                 />
               )}
-              {/* Ruler Row */}
-              <div
-                id="timeline-ruler"
-                onMouseDown={startScrub}
-              >
-                {ticks.map((t) => (
-                  <div
-                    key={t}
-                    className="tl-ruler-label"
-                    style={{ left: t * pxPerSec }}
-                  >
-                    {fmtTime(t)}
-                  </div>
-                ))}
-              </div>
+              {/* Sticky Ruler + Bookmarks Header */}
+              <div className="tl-sticky-header">
+                <div
+                  id="timeline-ruler"
+                  onMouseDown={startScrub}
+                >
+                  {ticks.map((t) => (
+                    <div
+                      key={t}
+                      className="tl-ruler-label"
+                      style={{ left: t * pxPerSec }}
+                    >
+                      {fmtTime(t)}
+                    </div>
+                  ))}
+                </div>
 
-              {/* Bookmarks Row */}
-              <div id="timeline-bookmarks-row">
-                {bookmarks.map((b) => (
-                  <div
-                    key={b}
-                    className="tl-bookmark"
-                    style={{ left: b * pxPerSec - 5 }}
-                    title={`Bookmark ${fmtTime(b, true)} (bấm để tua)`}
-                    onClick={() => onSeek(b)}
-                  />
-                ))}
+                <div id="timeline-bookmarks-row">
+                  {bookmarks.map((b) => (
+                    <div
+                      key={b}
+                      className="tl-bookmark"
+                      style={{ left: b * pxPerSec - 5 }}
+                      title={`Bookmark ${fmtTime(b, true)} (bấm để tua)`}
+                      onClick={() => onSeek(b)}
+                    />
+                  ))}
+                </div>
               </div>
 
               {/* Stacked Overlay Layers (one row per overlay, highest layer on top) */}
@@ -915,6 +1126,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     };
                     const c = colorByType[ov.type] || '#8f8f8b';
                     const isSel = ov.id === selectedOverlayId || selOvSet.has(ov.id);
+                    const isDraggingThis = ovDragState?.id === ov.id;
                     const label =
                       ov.type === 'text'
                         ? ov.text || 'Chữ'
@@ -936,7 +1148,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                         onClick={seekFromEvent}
                       >
                         <div
-                          className={`tl-el${isSel ? ' tl-selected' : ''}`}
+                          className={`tl-el${isSel ? ' tl-selected' : ''}${isDraggingThis ? ' tl-ov-dragging' : ''}`}
                           data-tl-kind="ov"
                           data-tl-id={ov.id}
                           style={{
@@ -944,25 +1156,69 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             width,
                             top: 3,
                             height: 24,
-                            cursor: 'pointer',
+                            cursor: onUpdateOverlay
+                              ? isDraggingThis && ovDragState?.mode === 'move'
+                                ? 'grabbing'
+                                : 'grab'
+                              : 'pointer',
                             background: `${c}2e`,
                             border: `1px solid ${isSel ? 'var(--accent)' : c}`,
                             borderRadius: 4,
                             opacity: ov.visible === false ? 0.4 : 1,
                           }}
+                          onMouseDown={(e) => startOverlayDrag(e, ov, 'move')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelectOverlay?.(ov.id);
-                            onSeek(ov.startTime);
+                            if (!onUpdateOverlay) {
+                              onSelectOverlay?.(ov.id);
+                              onSeek(ov.startTime);
+                            }
                           }}
-                          title={`Layer ${ov.layer || 1} · ${label} (${fmtTime(ov.startTime)} → ${fmtTime(ov.endTime)})`}
+                          title={`Layer ${ov.layer || 1} · ${label} (${fmtTime(ov.startTime, true)} → ${fmtTime(ov.endTime, true)}) · Kéo để di chuyển, kéo 2 mép để co giãn (giữ Alt tắt hít)`}
                         >
+                          {onUpdateOverlay && (
+                            <div
+                              className="tl-ov-handle tl-ov-handle-l"
+                              onMouseDown={(e) => startOverlayDrag(e, ov, 'resize-l')}
+                              onClick={(e) => e.stopPropagation()}
+                              title="Kéo mép trái để chỉnh thời điểm bắt đầu (giữ Alt để tắt hít)"
+                            />
+                          )}
                           {width >= 24 && (
-                            <span className="tl-el-label" style={{ color: '#e9e9e7', fontSize: 10.5 }}>
+                            <span
+                              className="tl-el-label"
+                              style={{
+                                color: '#e9e9e7',
+                                fontSize: 10.5,
+                                paddingLeft: onUpdateOverlay ? 10 : 6,
+                                paddingRight: onUpdateOverlay ? 10 : 6,
+                              }}
+                            >
                               {label}
                             </span>
                           )}
+                          {onUpdateOverlay && (
+                            <div
+                              className="tl-ov-handle tl-ov-handle-r"
+                              onMouseDown={(e) => startOverlayDrag(e, ov, 'resize-r')}
+                              onClick={(e) => e.stopPropagation()}
+                              title="Kéo mép phải để chỉnh thời điểm kết thúc (giữ Alt để tắt hít)"
+                            />
+                          )}
                         </div>
+                        {isDraggingThis && (
+                          <div
+                            className="tl-ov-time-badge"
+                            style={{
+                              position: 'absolute',
+                              left: left + width / 2,
+                              top: -18,
+                              transform: 'translateX(-50%)',
+                            }}
+                          >
+                            {fmtTime(ovDragState.startTime, true)} → {fmtTime(ovDragState.endTime, true)}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1102,6 +1358,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     );
                   })}
               </div>
+
+              {/* Snap Guide Line during overlay drag/resize */}
+              {ovDragState?.snapTime !== null && ovDragState?.snapTime !== undefined && (
+                <div
+                  className="tl-snap-guide"
+                  style={{ left: ovDragState.snapTime * pxPerSec }}
+                />
+              )}
 
               {/* Playhead Stick + Handle */}
               <div

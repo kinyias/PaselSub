@@ -4086,6 +4086,7 @@ export default function App() {
               setSelectedOverlayIds(id ? [id] : []);
               setSelectedSegmentIds([]);
             }}
+            onUpdateOverlay={handleUpdateOverlay}
             selectedSegmentIds={selectedSegmentIds}
             selectedOverlayIds={selectedOverlayIds}
             onMarqueeSelect={handleMarqueeSelect}
