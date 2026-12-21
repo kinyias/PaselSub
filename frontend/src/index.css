@@ -3747,6 +3747,65 @@ select option:checked {
   color: var(--danger);
 }
 
+#export-chip-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 1051;
+  pointer-events: none;
+}
+
+#export-progress-chip {
+  width: min(360px, calc(100vw - 36px));
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--acc-brd);
+  border-radius: var(--status-radius);
+  background: var(--status-bg);
+  color: var(--ink);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: blur(12px);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.export-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--status-title);
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.export-chip-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--status-meta);
+  line-height: 1.2;
+  color: var(--mut);
+}
+
+.export-chip-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--grad);
+  transition: width 0.25s ease;
+}
+
+.export-chip-cancel {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent) !important;
+  color: var(--danger) !important;
+}
+
 /* PreviewCanvas batch overlays */
 #batch-sample-preview-badge {
   position: absolute;

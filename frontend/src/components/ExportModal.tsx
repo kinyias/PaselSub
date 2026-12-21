@@ -7,6 +7,7 @@ import { dirName } from '../utils';
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenModal?: () => void;
   sourceVideo: string;
   segments: Segment[];
   fitMode: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
@@ -26,6 +27,7 @@ interface ExportModalProps {
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   onClose,
+  onOpenModal,
   sourceVideo,
   segments,
   fitMode,
@@ -79,7 +81,57 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     if (fallbackDir) setBatchFolder(fallbackDir);
   }, [open, isBatchMode, batchFolder, sourceVideo]);
 
-  if (!open) return null;
+  if (!open) {
+    if (!exporting) return null;
+    const pct = Math.max(0, Math.min(100, Math.round(exportProgress?.pct || 0)));
+    const stageText = exportProgress?.stage || 'Đang xuất video…';
+    const metaParts = [
+      stageText,
+      exportProgress?.fps ? `fps ${exportProgress.fps}` : '',
+      exportProgress?.speed ? `speed ${exportProgress.speed}` : '',
+    ].filter(Boolean);
+    return (
+      <div id="export-chip-dock">
+        <section
+          id="export-progress-chip"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          title="Nhấn để mở lại cửa sổ xuất video"
+          onClick={(e) => {
+            if (!(e.target as HTMLElement).closest('button')) onOpenModal?.();
+          }}
+        >
+          <span className="material-symbols-rounded batch-chip-spin" aria-hidden="true">
+            progress_activity
+          </span>
+          <span className="batch-chip-copy">
+            <span className="export-chip-label">
+              Đang xuất video · {pct}%
+            </span>
+            <span className="export-chip-meta">{metaParts.join(' · ')}</span>
+            <span className="batch-chip-track" aria-hidden="true">
+              <span className="export-chip-fill" style={{ width: `${pct}%` }} />
+            </span>
+          </span>
+          <span className="batch-chip-actions">
+            {onOpenModal && (
+              <button type="button" onClick={onOpenModal}>
+                Xem
+              </button>
+            )}
+            <button
+              type="button"
+              className="export-chip-cancel"
+              onClick={onCancelExport}
+            >
+              Hủy
+            </button>
+          </span>
+        </section>
+      </div>
+    );
+  }
 
   const pickFolder = async () => {
     try {

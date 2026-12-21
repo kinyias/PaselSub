@@ -4192,6 +4192,7 @@ export default function App() {
           setExportOpen(false);
           setBatchExportMode(false);
         }}
+        onOpenModal={() => setExportOpen(true)}
         sourceVideo={videoPath}
         segments={segments}
         fitMode={fitMode}
