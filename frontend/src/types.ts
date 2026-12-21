@@ -285,7 +285,7 @@ export interface TaskStepItem {
 }
 
 export interface TaskProgressState {
-  op: 'transcribe' | 'translate' | 'pipeline' | 'diarize';
+  op: 'transcribe' | 'translate' | 'tts' | 'pipeline' | 'diarize';
   title: string;
   status: 'running' | 'done' | 'error';
   pct: number;

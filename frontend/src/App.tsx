@@ -789,23 +789,49 @@ export default function App() {
           const done = typeof evt.done === 'number' ? evt.done : undefined;
           const total = typeof evt.total === 'number' ? evt.total : undefined;
           setTaskProgress((prev) => {
-            if (!prev || prev.op !== 'pipeline') return prev;
+            if (!prev) return prev;
+            if (prev.op === 'pipeline') {
+              const stepDetail = done !== undefined && total ? `${done}/${total}` : undefined;
+              const subPct =
+                done !== undefined && total && total > 0
+                  ? Math.round(55 + (done / total) * 20)
+                  : Number.isFinite(pct) && pct > 0
+                    ? Math.round(55 + (pct / 100) * 20)
+                    : 58;
+              return updatePipelineStep(prev, 'tts', {
+                nextPct: subPct,
+                stepDetail,
+                detail: evt.message
+                  ? String(evt.message)
+                  : stepDetail
+                    ? `Đang tạo giọng TTS (${stepDetail})...`
+                    : 'Đang tạo giọng đọc TTS...',
+              });
+            }
+            if (prev.op !== 'tts') return prev;
             const stepDetail = done !== undefined && total ? `${done}/${total}` : undefined;
-            const subPct =
+            const nextPct =
               done !== undefined && total && total > 0
-                ? Math.round(55 + (done / total) * 20)
+                ? Math.round(12 + (done / total) * 82)
                 : Number.isFinite(pct) && pct > 0
-                  ? Math.round(55 + (pct / 100) * 20)
-                  : 58;
-            return updatePipelineStep(prev, 'tts', {
-              nextPct: subPct,
-              stepDetail,
+                  ? Math.round(12 + (pct / 100) * 82)
+                  : prev.pct;
+            return {
+              ...prev,
+              pct: Math.min(96, Math.max(prev.pct, nextPct)),
               detail: evt.message
                 ? String(evt.message)
                 : stepDetail
                   ? `Đang tạo giọng TTS (${stepDetail})...`
-                  : 'Đang tạo giọng đọc TTS...',
-            });
+                  : prev.detail,
+              steps: prev.steps.map((s) =>
+                s.id === 'prepare'
+                  ? { ...s, status: 'done' }
+                  : s.id === 'tts'
+                    ? { ...s, status: 'active', detail: stepDetail || s.detail }
+                    : s,
+              ),
+            };
           });
         } else if (evt.op === 'export') {
           setTaskProgress((prev) => {
@@ -2506,6 +2532,18 @@ export default function App() {
     setProgressPct(0);
     setProgressLabel('Đang tạo giọng đọc...');
     const outDir = dataDir ? `${dataDir}\\tts` : dirName(videoPath) ? `${dirName(videoPath)}\\paselsub_tts` : '';
+    setTaskProgress({
+      op: 'tts',
+      title: 'Tạo giọng đọc TTS',
+      status: 'running',
+      pct: 8,
+      detail: `Đang chuẩn bị câu thoại (${segments.length} câu)...`,
+      steps: [
+        { id: 'prepare', label: 'Chuẩn bị câu thoại', status: 'active', detail: `${segments.length} câu` },
+        { id: 'tts', label: 'Tạo giọng đọc TTS', status: 'pending', detail: `0/${segments.length}` },
+        { id: 'done', label: 'Áp dụng audio', status: 'pending' },
+      ],
+    });
     try {
       let latestSegs = segments;
       const resolvedMap = new Map<string, string>();
@@ -2516,6 +2554,22 @@ export default function App() {
       const builtinSegs = segments.filter((s) => !(resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
       const nextMap = new Map<string, { audioPath: string; audioDuration?: number }>();
       let done = 0;
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              pct: 12,
+              detail: `Đang tạo giọng TTS (0/${segments.length})...`,
+              steps: prev.steps.map((s) =>
+                s.id === 'prepare'
+                  ? { ...s, status: 'done' }
+                  : s.id === 'tts'
+                    ? { ...s, status: 'active', detail: `0/${segments.length}` }
+                    : s,
+              ),
+            }
+          : prev,
+      );
 
       if (vieneuSegs.length > 0) {
         const items = vieneuSegs.map((s) => ({
@@ -2544,7 +2598,20 @@ export default function App() {
           }),
         );
         done += vieneuSegs.length;
+        const pctNow = Math.round(12 + (done / segments.length) * 82);
         setProgressPct((done / segments.length) * 100);
+        setTaskProgress((prev) =>
+          prev && prev.op === 'tts'
+            ? {
+                ...prev,
+                pct: Math.min(96, Math.max(prev.pct, pctNow)),
+                detail: `Đang tạo giọng TTS (${done}/${segments.length})...`,
+                steps: prev.steps.map((s) =>
+                  s.id === 'tts' ? { ...s, status: 'active', detail: `${done}/${segments.length}` } : s,
+                ),
+              }
+            : prev,
+        );
       }
 
       if (builtinSegs.length > 0) {
@@ -2569,8 +2636,21 @@ export default function App() {
             appendLog(`TTS câu ${s.id} lỗi: ${err instanceof Error ? err.message : err}`, 'error', opId);
           }
           done += 1;
+          const pctNow = Math.round(12 + (done / segments.length) * 82);
           setProgressPct((done / segments.length) * 100);
           setProgressLabel(`Đang tạo TTS ${done}/${segments.length}`);
+          setTaskProgress((prev) =>
+            prev && prev.op === 'tts'
+              ? {
+                  ...prev,
+                  pct: Math.min(96, Math.max(prev.pct, pctNow)),
+                  detail: `Đang tạo giọng TTS (${done}/${segments.length})...`,
+                  steps: prev.steps.map((st) =>
+                    st.id === 'tts' ? { ...st, status: 'active', detail: `${done}/${segments.length}` } : st,
+                  ),
+                }
+              : prev,
+          );
         }
       }
 
@@ -2578,12 +2658,41 @@ export default function App() {
         const hit = nextMap.get(String(s.id));
         return hit ? { ...s, audioPath: hit.audioPath, audioDuration: hit.audioDuration } : s;
       });
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: `Đã tạo xong ${nextMap.size}/${segments.length} câu`,
+              steps: prev.steps.map((st) => ({
+                ...st,
+                status: 'done',
+                detail: st.id === 'done' ? `${nextMap.size}/${segments.length} câu` : st.detail,
+              })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4000);
       message.success(`Đã hoàn tất tạo TTS (${nextMap.size}/${segments.length} câu).`);
       if (fitRecheck && activeOpIdRef.current === opId) {
         await runVerifyFit(latestSegs, true);
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Tạo TTS hàng loạt thất bại');
+      const errMsg = err instanceof Error ? err.message : 'Tạo TTS hàng loạt thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: errMsg,
+              steps: prev.steps.map((st) =>
+                st.status === 'active' ? { ...st, status: 'error' } : st,
+              ),
+            }
+          : prev,
+      );
+      message.error(errMsg);
     } finally {
       setBusyOp(null);
       setProgressPct(0);
@@ -3423,6 +3532,18 @@ export default function App() {
     setProgressPct(0);
     setProgressLabel(`Đang tạo giọng thiếu (${missing.length} câu)...`);
     const outDir = dataDir ? `${dataDir}\\tts` : dirName(videoPath) ? `${dirName(videoPath)}\\paselsub_tts` : '';
+    setTaskProgress({
+      op: 'tts',
+      title: 'Tạo giọng đọc còn thiếu',
+      status: 'running',
+      pct: 8,
+      detail: `Đang chuẩn bị câu thoại (${missing.length} câu)...`,
+      steps: [
+        { id: 'prepare', label: 'Chuẩn bị câu thoại', status: 'active', detail: `${missing.length} câu` },
+        { id: 'tts', label: 'Tạo giọng đọc TTS', status: 'pending', detail: `0/${missing.length}` },
+        { id: 'done', label: 'Áp dụng audio', status: 'pending' },
+      ],
+    });
     try {
       const resolvedMap = new Map<string, string>();
       missing.forEach((s) => {
@@ -3431,6 +3552,23 @@ export default function App() {
       const vieneuMissing = missing.filter((s) => (resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
       const builtinMissing = missing.filter((s) => !(resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
       let done = 0;
+      let created = 0;
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              pct: 12,
+              detail: `Đang tạo giọng thiếu (0/${missing.length})...`,
+              steps: prev.steps.map((s) =>
+                s.id === 'prepare'
+                  ? { ...s, status: 'done' }
+                  : s.id === 'tts'
+                    ? { ...s, status: 'active', detail: `0/${missing.length}` }
+                    : s,
+              ),
+            }
+          : prev,
+      );
 
       if (vieneuMissing.length > 0) {
         const items = vieneuMissing.map((s) => ({
@@ -3448,6 +3586,7 @@ export default function App() {
           items,
         });
         const map = new Map(res.results.filter((r) => r.success).map((r) => [String(r.id), r]));
+        created += map.size;
         setSegments((prev) =>
           prev.map((s) => {
             const r = map.get(String(s.id));
@@ -3455,7 +3594,20 @@ export default function App() {
           }),
         );
         done += vieneuMissing.length;
+        const pctNow = Math.round(12 + (done / missing.length) * 82);
         setProgressPct((done / missing.length) * 100);
+        setTaskProgress((prev) =>
+          prev && prev.op === 'tts'
+            ? {
+                ...prev,
+                pct: Math.min(96, Math.max(prev.pct, pctNow)),
+                detail: `Đang tạo giọng thiếu (${done}/${missing.length})...`,
+                steps: prev.steps.map((s) =>
+                  s.id === 'tts' ? { ...s, status: 'active', detail: `${done}/${missing.length}` } : s,
+                ),
+              }
+            : prev,
+        );
       }
 
       if (builtinMissing.length > 0) {
@@ -3466,6 +3618,7 @@ export default function App() {
             const segVoice = resolvedMap.get(String(s.id)) || voiceId;
             const destPath = outDir ? `${outDir}\\tts_${s.id}.mp3` : undefined;
             const r = await api.generateTtsSingle({ text: txt, voiceId: segVoice, destPath, speed: ttsSpeed, opId });
+            created += 1;
             setSegments((prev) =>
               prev.map((x) =>
                 x.id === s.id ? { ...x, audioPath: r.outputPath, audioDuration: r.durationSeconds } : x,
@@ -3473,13 +3626,55 @@ export default function App() {
             );
           }
           done += 1;
+          const pctNow = Math.round(12 + (done / missing.length) * 82);
           setProgressPct((done / missing.length) * 100);
           setProgressLabel(`Đang tạo giọng thiếu ${done}/${missing.length}`);
+          setTaskProgress((prev) =>
+            prev && prev.op === 'tts'
+              ? {
+                  ...prev,
+                  pct: Math.min(96, Math.max(prev.pct, pctNow)),
+                  detail: `Đang tạo giọng thiếu (${done}/${missing.length})...`,
+                  steps: prev.steps.map((st) =>
+                    st.id === 'tts' ? { ...st, status: 'active', detail: `${done}/${missing.length}` } : st,
+                  ),
+                }
+              : prev,
+          );
         }
       }
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: `Đã tạo xong ${created}/${missing.length} câu`,
+              steps: prev.steps.map((st) => ({
+                ...st,
+                status: 'done',
+                detail: st.id === 'done' ? `${created}/${missing.length} câu` : st.detail,
+              })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4000);
       message.success('Đã tạo xong audio còn thiếu.');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'Tạo giọng thiếu thất bại');
+      const errMsg = err instanceof Error ? err.message : 'Tạo giọng thiếu thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'tts'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: errMsg,
+              steps: prev.steps.map((st) =>
+                st.status === 'active' ? { ...st, status: 'error' } : st,
+              ),
+            }
+          : prev,
+      );
+      message.error(errMsg);
     } finally {
       setBusyOp(null);
       setProgressPct(0);
