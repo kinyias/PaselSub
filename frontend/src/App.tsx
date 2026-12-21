@@ -3767,6 +3767,10 @@ export default function App() {
             ttsVolume={ttsVolume}
             muteTts={muteTts}
             selectedId={selectedId}
+            speakers={speakers}
+            voiceAnalysisMode={
+              settings.voiceAnalysisMode || (settings.diarizationEnabled ? 'diarize' : 'off')
+            }
             overlays={overlays}
             selectedOverlayId={selectedOverlayId}
             onSelectOverlay={(id) => {

@@ -6,6 +6,8 @@ import type {
   BatchVideoStatus,
   OverlayItem,
   Segment,
+  SpeakerProfile,
+  VoiceAnalysisMode,
 } from '../types';
 import { fmtTime } from '../utils';
 import { BatchRail } from './BatchRail';
@@ -21,6 +23,8 @@ interface TimelinePanelProps {
   ttsVolume: number;
   muteTts: boolean;
   selectedId: string | null;
+  speakers?: SpeakerProfile[];
+  voiceAnalysisMode?: VoiceAnalysisMode;
   onTogglePlay: () => void;
   onToggleSubtitles: () => void;
   onToggleMuteTts: () => void;
@@ -72,6 +76,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   ttsVolume,
   muteTts,
   selectedId,
+  speakers = [],
+  voiceAnalysisMode = 'off',
   onTogglePlay,
   onToggleSubtitles,
   onToggleMuteTts,
@@ -118,6 +124,18 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const suppressClickRef = useRef(false);
 
   const selSegSet = useMemo(() => new Set(selectedSegmentIds), [selectedSegmentIds]);
+  const speakerById = useMemo(() => {
+    const map = new Map<string, SpeakerProfile>();
+    speakers.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [speakers]);
+  const colorByVoice = useMemo(
+    () =>
+      voiceAnalysisMode !== 'off' ||
+      speakers.length > 0 ||
+      segments.some((s) => Boolean(s.speakerId || s.gender)),
+    [voiceAnalysisMode, speakers.length, segments],
+  );
   const selOvSet = useMemo(() => new Set(selectedOverlayIds), [selectedOverlayIds]);
 
   const handleMarqueePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -963,22 +981,58 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 {segments.map((seg) => {
                   const left = seg.startTime * pxPerSec + 1;
                   const width = Math.max(8, (seg.endTime - seg.startTime) * pxPerSec - 2);
+                  const spk = seg.speakerId ? speakerById.get(seg.speakerId) : undefined;
+                  const gender = spk?.gender ?? seg.gender ?? null;
+                  let chipBg: string | undefined;
+                  let metaPrefix = '';
+                  if (colorByVoice) {
+                    if (spk?.color) {
+                      chipBg = spk.color;
+                    } else if (gender === 'nam') {
+                      chipBg = '#5b9bd5';
+                    } else if (gender === 'nữ') {
+                      chipBg = '#e07a9a';
+                    }
+                    const tags = [spk?.name, gender === 'nam' ? 'Nam' : gender === 'nữ' ? 'Nữ' : null].filter(Boolean);
+                    if (tags.length > 0) metaPrefix = `[${tags.join(' · ')}] `;
+                  }
+                  const textContent = seg.translation || seg.text || '';
+                  const tooltip = `${metaPrefix}${textContent}${seg.speakerMixed ? ' (chồng giọng)' : ''}`;
+                  const clipStyle: React.CSSProperties = {
+                    left,
+                    width,
+                    top: 4,
+                    height: 30,
+                    cursor: 'pointer',
+                    ...(chipBg
+                      ? {
+                          background: seg.speakerMixed
+                            ? `repeating-linear-gradient(-45deg, ${chipBg}, ${chipBg} 6px, color-mix(in srgb, ${chipBg} 72%, #000) 6px, color-mix(in srgb, ${chipBg} 72%, #000) 10px)`
+                            : chipBg,
+                        }
+                      : {}),
+                  };
                   return (
                     <div
                       key={seg.id}
                       className={`tl-el tl-el-sub${seg.id === selectedId || selSegSet.has(seg.id) ? ' tl-selected' : ''}`}
                       data-tl-kind="seg"
                       data-tl-id={seg.id}
-                      style={{ left, width, top: 4, height: 30, cursor: 'pointer' }}
+                      style={clipStyle}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelect(seg.id);
                         onSeek(seg.startTime);
                       }}
-                      title={seg.translation || seg.text}
+                      title={tooltip}
                     >
                       {width >= 20 && (
-                        <span className="tl-el-label">{seg.translation || seg.text || '...'}</span>
+                        <span
+                          className="tl-el-label"
+                          style={chipBg ? { color: '#0a1016', fontWeight: 600 } : undefined}
+                        >
+                          {textContent || '...'}
+                        </span>
                       )}
                     </div>
                   );
