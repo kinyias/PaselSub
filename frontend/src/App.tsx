@@ -49,6 +49,7 @@ import type {
   WsEvent,
 } from './types';
 import { useBackendWs } from './useBackendWs';
+import { useOcrTool } from './useOcrTool';
 import { baseName, dirName, exportSubtitlesText, uid } from './utils';
 
 const SPEAKER_PALETTE = [
@@ -110,6 +111,10 @@ export default function App() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [providerModelsMap, setProviderModelsMap] = useState<Record<string, Array<{ value: string; label: string }>>>({});
   const [fetchingModels, setFetchingModels] = useState(false);
+
+  // Shared OCR state (toolbar sub-bar on PreviewCanvas + docked result tab on RightPanel)
+  const ocr = useOcrTool();
+  const ocrFullFrameRef = useRef<(() => void) | null>(null);
 
   // Project state
   const [videoPath, setVideoPath] = useState('');
@@ -3977,7 +3982,10 @@ export default function App() {
               onAddOverlay={handleAddOverlay}
               onAddImageOverlay={handleAddImageOverlay}
               onUpdateOverlay={handleUpdateOverlay}
-              onInsertOcrOverlays={handleInsertOcrOverlays}
+              ocr={ocr}
+              onRegisterOcrFullFrame={(fn) => {
+                ocrFullFrameRef.current = fn;
+              }}
               taskProgress={taskProgress}
               onDismissTaskProgress={() => {
                 clearTaskHideTimer();
@@ -4045,6 +4053,9 @@ export default function App() {
               onDeleteOverlay={handleDeleteOverlay}
               onDuplicateOverlay={handleDuplicateOverlay}
               onChangeOverlayImage={handleChangeOverlayImage}
+              ocr={ocr}
+              onInsertOcrOverlays={handleInsertOcrOverlays}
+              onScanFullFrameOcr={() => ocrFullFrameRef.current?.()}
             />
           </div>
 

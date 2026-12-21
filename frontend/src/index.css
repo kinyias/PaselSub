@@ -1133,11 +1133,13 @@ select option:checked {
 }
 .right-panel-tabs button {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   height: 32px;
+  padding: 0 5px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -1145,6 +1147,7 @@ select option:checked {
   font-family: var(--body);
   font-weight: 500;
   font-size: 10.4px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
@@ -4436,4 +4439,81 @@ select option:checked {
   height: 100%;
   background: var(--accent);
   transition: width 0.2s ease;
+}
+
+/* OCR controls inside RightPanel */
+.ocr-sub-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: #181816;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.ocr-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--body);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ocr-sub-btn:hover:not(:disabled):not(.active) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+}
+
+.ocr-sub-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ocr-sub-btn.is-accent-tint {
+  background: var(--acc-dim);
+  border-color: var(--acc-brd);
+  color: var(--accent);
+}
+
+.ocr-sub-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #181203;
+  font-weight: 600;
+}
+
+.ocr-panel-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ocr-panel-mini-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+}
+
+.ocr-panel-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

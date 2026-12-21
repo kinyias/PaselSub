@@ -3,8 +3,10 @@ import { message } from 'antd';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
 import type { DiarizationStatus, OverlayItem, Segment, SpeakerProfile, VoiceItem } from '../types';
+import type { OcrRoiPct, OcrToolController } from '../useOcrTool';
 import { fmtTime } from '../utils';
 import { FontPickerModal } from './FontPickerModal';
+import { OcrResultPanel } from './OcrResultPanel';
 import { OverlayInspector } from './OverlayInspector';
 import { SpeakerCastPanel } from './SpeakerCastPanel';
 
@@ -51,6 +53,10 @@ interface RightPanelProps {
   onDeleteOverlay?: (id: string) => void;
   onDuplicateOverlay?: (id: string) => void;
   onChangeOverlayImage?: (id: string) => void;
+  // Docked OCR Result tab
+  ocr?: OcrToolController;
+  onInsertOcrOverlays?: (text: string, roi: OcrRoiPct | null, withBlur: boolean) => void;
+  onScanFullFrameOcr?: () => void;
 }
 
 type FilterKey = 'all' | 'untranslated' | 'attention' | 'missing-audio';
@@ -97,11 +103,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onDeleteOverlay,
   onDuplicateOverlay,
   onChangeOverlayImage,
+  ocr,
+  onInsertOcrOverlays,
+  onScanFullFrameOcr,
 }) => {
   const subtitleFonts = useSubtitleFonts();
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
-  const [tab, setTab] = useState<'subs' | 'speakers' | 'props'>('subs');
+  const [tab, setTab] = useState<'subs' | 'speakers' | 'props' | 'ocr'>('subs');
   const [speakerFilter, setSpeakerFilter] = useState<string>('all');
   const [propSubTab, setPropSubTab] = useState<'style' | 'transform'>('style');
   const [applyAllStyle, setApplyAllStyle] = useState(true);
@@ -120,6 +129,26 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       setTab('props');
     }
   }, [selectedOverlayId]);
+
+  const showOcrTab = Boolean(ocr && (ocr.active || ocr.hasResult));
+
+  useEffect(() => {
+    if (ocr && ocr.openSeq > 0) {
+      setTab('ocr');
+    }
+  }, [ocr?.openSeq]);
+
+  useEffect(() => {
+    if (ocr && ocr.resultSeq > 0) {
+      setTab('ocr');
+    }
+  }, [ocr?.resultSeq]);
+
+  useEffect(() => {
+    if (!showOcrTab && tab === 'ocr') {
+      setTab('subs');
+    }
+  }, [showOcrTab, tab]);
 
   const selectedOverlay = useMemo(
     () => overlays.find((o) => o.id === selectedOverlayId) || null,
@@ -291,7 +320,31 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </button>
       </div>
 
-      {tab === 'subs' ? (
+      {tab === 'ocr' && ocr ? (
+        <OcrResultPanel
+          ocr={ocr}
+          hasVideo={hasVideo}
+          onScanFullFrame={() => onScanFullFrameOcr?.()}
+          onToggleDrawMode={() => {
+            if (!hasVideo) return;
+            if (!ocr.active) ocr.openOcr(true);
+            else ocr.setDrawMode(!ocr.drawMode);
+          }}
+          onInsert={(withBlur) => {
+            const text = ocr.translatedText.trim() || ocr.originalText.trim();
+            if (!text) {
+              ocr.setMessage({ mode: 'error', text: 'Chưa có văn bản để chèn vào video.' });
+              return;
+            }
+            ocr.setDrawMode(false);
+            onInsertOcrOverlays?.(text, ocr.lastRoiPct, withBlur);
+            ocr.setMessage({
+              mode: 'ok',
+              text: withBlur ? 'Đã chèn vùng che mờ + lớp chữ.' : 'Đã chèn lớp chữ lên video.',
+            });
+          }}
+        />
+      ) : tab === 'subs' ? (
         <div id="right-tab-subs" className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Toolbar */}
           <div className="subtitle-panel-toolbar">
