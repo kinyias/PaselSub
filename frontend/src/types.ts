@@ -58,6 +58,43 @@ export interface TempStorageInfo {
   sizeBytes: number;
 }
 
+export type SpeakerGender = 'nam' | 'nữ' | null;
+
+export interface SpeakerProfile {
+  id: string;
+  name: string;
+  gender: SpeakerGender;
+  genderConfidence?: number | null;
+  genderLocked?: boolean;
+  voiceId?: string | null;
+  color?: string;
+  sampleStart?: number | null;
+  sampleEnd?: number | null;
+  segmentCount?: number;
+  totalDuration?: number;
+}
+
+export interface DiarizationModelInfo {
+  id: string;
+  label: string;
+  downloaded: boolean;
+  path?: string | null;
+  sizeBytes: number;
+  expectedSizeBytes: number;
+}
+
+export interface DiarizationStatus {
+  ready: boolean;
+  runtimeReady: boolean;
+  modelsReady: boolean;
+  packages: Record<string, boolean>;
+  modelsDir: string;
+  models: DiarizationModelInfo[];
+  totalSizeBytes: number;
+  expectedTotalBytes: number;
+  downloading: boolean;
+}
+
 export interface Segment {
   id: string;
   startTime: number;
@@ -74,6 +111,8 @@ export interface Segment {
   videoSpeed?: number;
   status?: string;
   speakerId?: string | null;
+  speakerMixed?: boolean;
+  voiceId?: string | null;
   fontFamily?: string;
   fontSize?: number;
   fontColor?: string;
@@ -174,6 +213,15 @@ export interface AppSettings {
   providerModelsMap?: Record<string, Array<{ value: string; label: string }>>;
   transcribeEngine?: string;
   capcutTdid?: string;
+  diarizationEnabled?: boolean;
+  diarizationNumSpeakers?: number;
+  diarizationThreshold?: number;
+  diarizationMinDurationOn?: number;
+  diarizationMinDurationOff?: number;
+  defaultMaleVoice?: string;
+  defaultFemaleVoice?: string;
+  voiceAssignMode?: 'single' | 'speaker';
+  modelsDir?: string;
   defaultTtsVoice?: string;
   defaultTtsSpeed?: number;
   ttsFitMode?: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
@@ -227,7 +275,7 @@ export interface TaskStepItem {
 }
 
 export interface TaskProgressState {
-  op: 'transcribe' | 'translate' | 'pipeline';
+  op: 'transcribe' | 'translate' | 'pipeline' | 'diarize';
   title: string;
   status: 'running' | 'done' | 'error';
   pct: number;

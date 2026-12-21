@@ -2,8 +2,10 @@ import type {
   AppSettings,
   BatchSession,
   BatchVideoStatus,
+  DiarizationStatus,
   MediaInfo,
   Segment,
+  SpeakerProfile,
   TempStorageInfo,
   TimingPlan,
   VoiceItem,
@@ -140,8 +142,42 @@ export const api = {
     targetLang: string;
     transcribeEngine: string;
     opId: string;
-  }) => postJson<Segment[]>('/api/transcript/transcribe-video', payload),
+    enableDiarization?: boolean;
+    numSpeakers?: number;
+    threshold?: number;
+    returnMeta?: boolean;
+  }) => postJson<Segment[] | { segments: Segment[]; speakers: SpeakerProfile[] }>(
+    '/api/transcript/transcribe-video',
+    payload,
+  ),
   cancelTranscribe: (opId: string) => postJson('/api/transcript/cancel-transcribe', { opId }),
+
+  // Speaker Diarization & Gender Classification
+  getDiarizationStatus: () => reqJson<DiarizationStatus>('/api/diarization/status'),
+  downloadDiarizationModels: (opId?: string, force = false) =>
+    postJson<{ success: boolean; opId: string; status: DiarizationStatus }>(
+      '/api/diarization/download-models',
+      { opId, force },
+    ),
+  deleteDiarizationModels: () =>
+    postJson<{ freedBytes: number; status: DiarizationStatus }>(
+      '/api/diarization/delete-models',
+      {},
+    ),
+  analyzeSpeakers: (payload: {
+    videoPath: string;
+    audioPath?: string;
+    segments: Segment[];
+    existingSpeakers?: SpeakerProfile[];
+    numSpeakers?: number;
+    threshold?: number;
+    opId?: string;
+  }) =>
+    postJson<{ segments: Segment[]; speakers: SpeakerProfile[] }>(
+      '/api/diarization/analyze',
+      payload,
+    ),
+  cancelDiarization: (opId: string) => postJson('/api/diarization/cancel', { opId }),
 
   // Translation
   translateSegments: (payload: {
@@ -152,6 +188,7 @@ export const api = {
     model: string;
     provider: string;
     parallelJobs: number;
+    speakers?: SpeakerProfile[];
     videoPath?: string;
     opId: string;
     polish?: boolean;
@@ -269,6 +306,7 @@ export const api = {
       outputFilePath: string;
       segmentsCount: number;
       segments: Segment[];
+      speakers?: SpeakerProfile[];
       timingPlan?: TimingPlan;
       cancelled?: boolean;
     }>('/api/transcript/pipeline', payload),

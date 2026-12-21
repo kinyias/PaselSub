@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { VoiceItem } from '../types';
 import { ENGINE_LABEL } from '../utils';
 
@@ -7,6 +7,8 @@ interface VoicePickerModalProps {
   voices: VoiceItem[];
   favorites: string[];
   selectedVoiceId: string;
+  title?: string;
+  initialGender?: 'all' | 'male' | 'female';
   onSelect: (voiceId: string) => void;
   onToggleFavorite: (voiceId: string) => void;
   onClose: () => void;
@@ -17,6 +19,8 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   voices,
   favorites,
   selectedVoiceId,
+  title = 'Chọn giọng đọc',
+  initialGender = 'all',
   onSelect,
   onToggleFavorite,
   onClose,
@@ -24,6 +28,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   const [query, setQuery] = useState('');
   const [engine, setEngine] = useState('all');
   const [lang, setLang] = useState('all');
+  const [genderFilter, setGenderFilter] = useState<'all' | 'male' | 'female'>(initialGender);
+
+  useEffect(() => {
+    if (open) setGenderFilter(initialGender);
+  }, [open, initialGender]);
 
   const engines = useMemo(() => {
     const s = new Set<string>();
@@ -49,6 +58,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
     return voices.filter((v) => {
       if (engine === 'favorites' && !favSet.has(v.voiceId)) return false;
       if (engine !== 'all' && engine !== 'favorites' && v.engine !== engine) return false;
+      if (genderFilter !== 'all') {
+        const g = String(v.gender || '').toLowerCase();
+        if (genderFilter === 'male' && g !== 'male' && g !== 'nam') return false;
+        if (genderFilter === 'female' && g !== 'female' && g !== 'nữ' && g !== 'nu') return false;
+      }
       const vl = v.lang || v.language || '';
       if (lang !== 'all' && vl !== lang) return false;
       if (!q) return true;
@@ -59,7 +73,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
         vl.toLowerCase().includes(q)
       );
     });
-  }, [voices, query, engine, lang, favSet]);
+  }, [voices, query, engine, lang, genderFilter, favSet]);
 
   if (!open) return null;
 
@@ -99,7 +113,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
             <span className="material-symbols-rounded" style={{ fontSize: 18, color: 'var(--acc)' }}>
               record_voice_over
             </span>
-            Chọn giọng đọc
+            {title}
             <span style={{ color: 'var(--mut)', fontWeight: 500, fontSize: 12 }}>
               ({filtered.length} giọng)
             </span>
@@ -170,6 +184,17 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
           </div>
 
           <div id="voice-picker-filters" className="voice-filters-row">
+            {(['all', 'male', 'female'] as const).map((g) => (
+              <button
+                key={`g-${g}`}
+                type="button"
+                className={`voice-filter-pill${genderFilter === g ? ' active' : ''}`}
+                onClick={() => setGenderFilter(g)}
+              >
+                {g === 'all' ? 'Mọi giới tính' : g === 'male' ? '♂ Nam' : '♀ Nữ'}
+              </button>
+            ))}
+            <span style={{ width: 1, height: 16, background: 'var(--border-2)', margin: '0 2px', alignSelf: 'center' }} />
             {engines.map((e) => (
               <button
                 key={e}

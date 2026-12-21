@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { AppSettings, TimingPlan, VoiceItem } from '../types';
+import type { AppSettings, DiarizationStatus, SpeakerProfile, TimingPlan, VoiceItem } from '../types';
 import { ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
 import { BatchSplitButton } from './BatchSplitButton';
 
@@ -7,6 +7,9 @@ interface LeftPanelProps {
   settings: AppSettings;
   videoPath: string;
   hasSegments: boolean;
+  speakers?: SpeakerProfile[];
+  voices?: VoiceItem[];
+  diarizationStatus?: DiarizationStatus | null;
   selectedVoice: VoiceItem | null;
   voiceId: string;
   ttsSpeed: number;
@@ -27,6 +30,9 @@ interface LeftPanelProps {
   onChangeFitRecheck: (v: boolean) => void;
   onChangeGlobalVoiceRate: (v: number) => void;
   onOpenVoicePicker: () => void;
+  onPickGenderVoice?: (gender: 'male' | 'female') => void;
+  onOpenSettings?: () => void;
+  onAnalyzeSpeakers?: () => void;
   onTranscribe: () => void;
   onTranslate: () => void;
   onFetchModels: (provider: string, endpoint?: string, apiKey?: string) => void;
@@ -100,6 +106,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   settings,
   videoPath,
   hasSegments,
+  speakers = [],
+  voices = [],
+  diarizationStatus = null,
   selectedVoice,
   voiceId,
   ttsSpeed,
@@ -116,6 +125,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   onChangeFitRecheck,
   onChangeGlobalVoiceRate,
   onOpenVoicePicker,
+  onPickGenderVoice,
+  onOpenSettings,
+  onAnalyzeSpeakers,
   onTranscribe,
   onTranslate,
   onFetchModels,
@@ -218,6 +230,87 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   <option value="bcut">BCut Bilibili (Trung / Anh)</option>
                   <option value="groq">Groq Whisper (đa ngôn ngữ)</option>
                 </select>
+              </div>
+
+              <div className="diar-inline-block">
+                <div className="ez-toggle-row" title="Tự động tách từng người nói và phân biệt Nam/Nữ sau khi nhận dạng">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="material-symbols-rounded" style={{ fontSize: 15, color: 'var(--accent)', flexShrink: 0 }}>
+                      groups
+                    </span>
+                    <span className="ez-toggle-title">Tách nhân vật &amp; Nam/Nữ</span>
+                  </div>
+                  <label className="ez-switch">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.diarizationEnabled)}
+                      onChange={(e) => {
+                        if (e.target.checked && diarizationStatus && !diarizationStatus.ready) {
+                          onOpenSettings?.();
+                          return;
+                        }
+                        onUpdateSetting({ diarizationEnabled: e.target.checked });
+                      }}
+                    />
+                    <span className="ez-switch-track">
+                      <span className="ez-switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+
+                {(settings.diarizationEnabled || speakers.length > 0) && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-[10px] text-[#7c7c78] font-medium whitespace-nowrap">Số người</label>
+                    <select
+                      className="studio-select"
+                      style={{ flex: 1, height: 28, fontSize: 11 }}
+                      value={Number(settings.diarizationNumSpeakers ?? -1)}
+                      onChange={(e) => onUpdateSetting({ diarizationNumSpeakers: Number(e.target.value) })}
+                    >
+                      <option value={-1}>Tự động</option>
+                      {[2, 3, 4, 5, 6, 8].map((n) => (
+                        <option key={n} value={n}>
+                          {n} nhân vật
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {diarizationStatus && !diarizationStatus.ready && (
+                  <button
+                    type="button"
+                    className="diar-link-btn"
+                    onClick={onOpenSettings}
+                  >
+                    Chưa tải model ONNX — mở Cài đặt để tải (~60 MB)
+                  </button>
+                )}
+
+                {hasSegments && onAnalyzeSpeakers && (
+                  <button
+                    type="button"
+                    className="btn--secondary w-full"
+                    style={{ height: 30, fontSize: 11.5 }}
+                    disabled={!videoPath || (isBusy && busyOp !== 'diarize')}
+                    onClick={
+                      diarizationStatus && !diarizationStatus.ready
+                        ? onOpenSettings
+                        : busyOp === 'diarize'
+                          ? onCancelActive
+                          : onAnalyzeSpeakers
+                    }
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                      {busyOp === 'diarize' ? 'stop' : 'record_voice_over'}
+                    </span>
+                    {busyOp === 'diarize'
+                      ? 'Hủy phân tích'
+                      : speakers.length > 0
+                        ? `Phân tích lại (${speakers.length} nhân vật)`
+                        : 'Phân tích giọng (Nam/Nữ)'}
+                  </button>
+                )}
               </div>
             </CollapsibleCard>
 
@@ -569,6 +662,24 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                 </span>
                 GIỌNG ĐỌC
               </span>
+
+              <div className="tts-mode-switch" role="group" aria-label="Chế độ gán giọng">
+                <button
+                  type="button"
+                  className={`tts-mode-btn${(settings.voiceAssignMode || 'single') === 'single' ? ' active' : ''}`}
+                  onClick={() => onUpdateSetting({ voiceAssignMode: 'single' })}
+                >
+                  1 giọng chung
+                </button>
+                <button
+                  type="button"
+                  className={`tts-mode-btn${settings.voiceAssignMode === 'speaker' ? ' active' : ''}`}
+                  onClick={() => onUpdateSetting({ voiceAssignMode: 'speaker' })}
+                >
+                  Theo nhân vật / Nam-Nữ
+                </button>
+              </div>
+
               <button
                 id="active-voice-trigger"
                 type="button"
@@ -577,7 +688,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                 title="Bấm để chọn giọng đọc từ kho giọng"
               >
                 <span className="voice-trigger-body">
-                  <span className="voice-trigger-cap">Giọng đang chọn</span>
+                  <span className="voice-trigger-cap">
+                    {settings.voiceAssignMode === 'speaker' ? 'Giọng dự phòng' : 'Giọng đang chọn'}
+                  </span>
                   <span id="active-voice-name" className="voice-trigger-name">
                     {selectedVoice?.label || selectedVoice?.name || voiceId || 'Chọn giọng đọc'}
                   </span>
@@ -587,6 +700,48 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                 </span>
                 <span className="material-symbols-rounded voice-trigger-caret">unfold_more</span>
               </button>
+
+              {settings.voiceAssignMode === 'speaker' && (
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    className="voice-trigger"
+                    style={{ padding: '7px 10px' }}
+                    onClick={() => onPickGenderVoice?.('male')}
+                  >
+                    <span className="voice-trigger-body">
+                      <span className="voice-trigger-cap">♂ Giọng Nam mặc định</span>
+                      <span className="voice-trigger-name" style={{ fontSize: 11.5 }}>
+                        {voices.find((v) => v.voiceId === settings.defaultMaleVoice)?.label ||
+                          settings.defaultMaleVoice ||
+                          'Chọn giọng nam'}
+                      </span>
+                    </span>
+                    <span className="material-symbols-rounded voice-trigger-caret">unfold_more</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="voice-trigger"
+                    style={{ padding: '7px 10px' }}
+                    onClick={() => onPickGenderVoice?.('female')}
+                  >
+                    <span className="voice-trigger-body">
+                      <span className="voice-trigger-cap">♀ Giọng Nữ mặc định</span>
+                      <span className="voice-trigger-name" style={{ fontSize: 11.5 }}>
+                        {voices.find((v) => v.voiceId === settings.defaultFemaleVoice)?.label ||
+                          settings.defaultFemaleVoice ||
+                          'Chọn giọng nữ'}
+                      </span>
+                    </span>
+                    <span className="material-symbols-rounded voice-trigger-caret">unfold_more</span>
+                  </button>
+                  <span className="settings-hint">
+                    {speakers.length > 0
+                      ? `Đang có ${speakers.length} nhân vật (${speakers.filter((s) => s.gender === 'nam').length} nam, ${speakers.filter((s) => s.gender === 'nữ').length} nữ). Chỉnh riêng ở tab Nhân vật bên phải.`
+                      : 'Chưa tách nhân vật. Chạy “Phân tích giọng” để gán tự động.'}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div id="generation-parameters-section" className="tts-section-card">

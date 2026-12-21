@@ -36,10 +36,12 @@ import type {
   BatchSession,
   BatchVideoStatus,
   BlurStyle,
+  DiarizationStatus,
   LogEntry,
   MediaInfo,
   OverlayItem,
   Segment,
+  SpeakerProfile,
   TaskProgressState,
   TimingPlan,
   ViewMode,
@@ -48,6 +50,38 @@ import type {
 } from './types';
 import { useBackendWs } from './useBackendWs';
 import { baseName, dirName, exportSubtitlesText, uid } from './utils';
+
+const SPEAKER_PALETTE = [
+  '#5b9bd5',
+  '#e07a9a',
+  '#58b38f',
+  '#e2b451',
+  '#9e86d4',
+  '#56b4c4',
+  '#d98b5f',
+  '#8eb86b',
+];
+
+function resolveVoiceForSegment(
+  seg: Segment,
+  speakers: SpeakerProfile[],
+  settings: AppSettings,
+  fallbackVoiceId: string,
+): string {
+  if (seg.voiceId && seg.voiceId.trim()) return seg.voiceId.trim();
+  const mode = settings.voiceAssignMode || 'single';
+  const useSpeaker = mode === 'speaker' || speakers.length > 0;
+  if (!useSpeaker) return fallbackVoiceId;
+  if (seg.speakerId) {
+    const spk = speakers.find((s) => s.id === seg.speakerId);
+    if (spk) {
+      if (spk.voiceId && spk.voiceId.trim()) return spk.voiceId.trim();
+      if (spk.gender === 'nam' && settings.defaultMaleVoice) return settings.defaultMaleVoice;
+      if (spk.gender === 'nữ' && settings.defaultFemaleVoice) return settings.defaultFemaleVoice;
+    }
+  }
+  return fallbackVoiceId;
+}
 
 export default function App() {
   const [activeView, setActiveView] = useState<ViewMode>('transcript');
@@ -63,6 +97,13 @@ export default function App() {
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [speakers, setSpeakers] = useState<SpeakerProfile[]>([]);
+  const [diarizationStatus, setDiarizationStatus] = useState<DiarizationStatus | null>(null);
+  const [diarizationDownload, setDiarizationDownload] = useState<{
+    active: boolean;
+    pct: number;
+    message: string;
+  } | null>(null);
   const [overlays, setOverlays] = useState<OverlayItem[]>([]);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<string[]>([]);
@@ -105,6 +146,13 @@ export default function App() {
 
   // Modals & drawers
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [voicePickerTarget, setVoicePickerTarget] = useState<{
+    kind: 'default' | 'male' | 'female' | 'speaker';
+    speakerId?: string;
+    initialGender?: 'all' | 'male' | 'female';
+    title?: string;
+  }>({ kind: 'default' });
+  const sampleStopTimerRef = useRef<number | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
@@ -259,6 +307,59 @@ export default function App() {
         if (evt.outputFilePath) setLastExportedPath(evt.outputFilePath);
       } else if (evt.type === 'progress' || evt.type === 'export_progress') {
         const pct = Number(evt.pct ?? evt.percent ?? 0);
+        if (evt.op === 'diarization-download') {
+          const st = String(evt.stage || '');
+          if (st === 'done') {
+            setDiarizationDownload(null);
+            api.getDiarizationStatus().then(setDiarizationStatus).catch(() => {});
+          } else {
+            setDiarizationDownload({
+              active: true,
+              pct: Number.isFinite(pct) ? pct : 0,
+              message: String(evt.message || 'Đang tải model...'),
+            });
+          }
+          return;
+        }
+        if (evt.op === 'diarize') {
+          const stage = String(evt.stage || '');
+          setTaskProgress((prev) => {
+            if (!prev) return prev;
+            if (prev.op === 'diarize') {
+              return {
+                ...prev,
+                pct: Math.max(prev.pct, Number.isFinite(pct) ? pct : prev.pct),
+                detail: String(evt.message || prev.detail || ''),
+                steps: prev.steps.map((s) =>
+                  s.id === stage
+                    ? { ...s, status: 'active' }
+                    : s.id === 'extract_audio' && stage !== 'extract_audio'
+                      ? { ...s, status: 'done' }
+                      : s.id === 'diarize' && (stage === 'align' || stage === 'gender_classify' || stage === 'done')
+                        ? { ...s, status: 'done' }
+                        : s.id === 'align' && (stage === 'gender_classify' || stage === 'done')
+                          ? { ...s, status: 'done' }
+                          : s,
+                ),
+              };
+            }
+            if (prev.op === 'transcribe' && stage !== 'done') {
+              return {
+                ...prev,
+                pct: Math.max(prev.pct, 92),
+                detail: String(evt.message || 'Đang tách nhân vật & Nam/Nữ...'),
+              };
+            }
+            if (prev.op === 'pipeline' && stage !== 'done') {
+              return {
+                ...prev,
+                detail: String(evt.message || 'Đang tách nhân vật & Nam/Nữ...'),
+              };
+            }
+            return prev;
+          });
+          return;
+        }
         // Forward real-time step-by-step progress to active batch queue item if matching
         if (batchQueueRef.current && batchQueueRef.current.status === 'running' && batchActivePathRef.current) {
           const matchesOp =
@@ -942,6 +1043,7 @@ export default function App() {
           const pd = proj.projectData as Record<string, unknown>;
           const loaded = pd.segments as Segment[];
           setSegments(loaded);
+          setSpeakers(Array.isArray(pd.speakers) ? (pd.speakers as SpeakerProfile[]) : []);
           setSelectedId(loaded[0]?.id || null);
           if (typeof pd.voiceId === 'string' && pd.voiceId) setVoiceId(pd.voiceId);
           if (typeof pd.ttsSpeed === 'number') setTtsSpeed(pd.ttsSpeed);
@@ -956,6 +1058,7 @@ export default function App() {
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
           setSegments([]);
+          setSpeakers([]);
           setSelectedId(null);
           setOverlays([]);
           setSelectedOverlayId(null);
@@ -989,6 +1092,7 @@ export default function App() {
       await api.autoSaveProject(videoPath, {
         videoPath,
         segments,
+        speakers,
         overlays,
         voiceId,
         ttsSpeed,
@@ -1059,6 +1163,7 @@ export default function App() {
         .autoSaveProject(videoPath, {
           videoPath,
           segments,
+          speakers,
           overlays,
           voiceId,
           ttsSpeed,
@@ -1072,7 +1177,20 @@ export default function App() {
         });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [videoPath, segments, overlays, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+  }, [videoPath, segments, speakers, overlays, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+
+  const refreshDiarizationStatus = useCallback(async () => {
+    try {
+      const st = await api.getDiarizationStatus();
+      setDiarizationStatus(st);
+    } catch {
+      // ignore if backend not ready
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDiarizationStatus();
+  }, [refreshDiarizationStatus]);
 
   const addBatchPaths = useCallback(
     async (rawPaths: string[]) => {
@@ -1527,20 +1645,28 @@ export default function App() {
           pct: 12,
           pctKnown: true,
         });
+        const enableDiar = Boolean(curSettings.diarizationEnabled && diarizationStatus?.ready);
         const res = await api.transcribeVideo({
           videoPath: targetPath,
           sourceLang: curSettings.translateSourceLang || 'auto',
           targetLang: curSettings.translateTargetLang || 'vi',
           transcribeEngine: curSettings.transcribeEngine || 'auto',
+          enableDiarization: enableDiar,
+          numSpeakers: Number(curSettings.diarizationNumSpeakers ?? -1),
+          threshold: Number(curSettings.diarizationThreshold ?? 0.5),
+          returnMeta: enableDiar,
           opId,
         });
         if (isCancelled()) throw new Error('Đã hủy');
-        const norm: Segment[] = (res || []).map((s, i) => ({
+        const rawList = Array.isArray(res) ? res : res.segments || [];
+        const norm: Segment[] = rawList.map((s, i) => ({
           id: String(s.id || i + 1),
           startTime: Number(s.startTime || 0),
           endTime: Number(s.endTime || 0),
           text: String(s.text || ''),
           translation: String(s.translation || ''),
+          speakerId: s.speakerId ?? null,
+          speakerMixed: Boolean(s.speakerMixed),
         }));
         if (!norm.length) throw new Error('Không nhận dạng được câu phụ đề nào.');
         await saveTargetProject(proj, norm);
@@ -2104,21 +2230,33 @@ export default function App() {
       ],
     });
     try {
+      const enableDiar = Boolean(settings.diarizationEnabled && diarizationStatus?.ready);
       const res = await api.transcribeVideo({
         videoPath,
         sourceLang: settings.translateSourceLang || 'auto',
         targetLang: settings.translateTargetLang || 'vi',
         transcribeEngine: settings.transcribeEngine || 'auto',
+        enableDiarization: enableDiar,
+        numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
+        threshold: Number(settings.diarizationThreshold ?? 0.5),
+        returnMeta: enableDiar,
         opId,
       });
-      const norm: Segment[] = (res || []).map((s, i) => ({
+      const rawList = Array.isArray(res) ? res : res.segments || [];
+      const nextSpeakers = Array.isArray(res) ? [] : res.speakers || [];
+      const norm: Segment[] = rawList.map((s, i) => ({
         id: String(s.id || i + 1),
         startTime: Number(s.startTime || 0),
         endTime: Number(s.endTime || 0),
         text: String(s.text || ''),
         translation: String(s.translation || ''),
+        speakerId: s.speakerId ?? null,
+        speakerMixed: Boolean(s.speakerMixed),
       }));
       setSegments(norm);
+      if (enableDiar) {
+        setSpeakers(nextSpeakers);
+      }
       setSelectedId(norm[0]?.id || null);
       setTaskProgress((prev) =>
         prev && prev.op === 'transcribe'
@@ -2234,6 +2372,7 @@ export default function App() {
         model,
         provider,
         parallelJobs: Number(settings.translateParallelJobs || 6),
+        speakers,
         videoPath,
         opId,
       });
@@ -2302,12 +2441,13 @@ export default function App() {
     }
     setBusySegId(seg.id);
     try {
+      const segVoice = resolveVoiceForSegment(seg, speakers, settings, voiceId);
       const outDir = dataDir ? `${dataDir}\\tts` : undefined;
-      const ext = voiceId.startsWith('vieneu:') ? 'wav' : 'mp3';
+      const ext = segVoice.startsWith('vieneu:') ? 'wav' : 'mp3';
       const destPath = outDir ? `${outDir}\\tts_${seg.id}.${ext}` : undefined;
       const res = await api.generateTtsSingle({
         text: txt,
-        voiceId,
+        voiceId: segVoice,
         destPath,
         speed: ttsSpeed,
       });
@@ -2336,11 +2476,20 @@ export default function App() {
     const outDir = dataDir ? `${dataDir}\\tts` : dirName(videoPath) ? `${dirName(videoPath)}\\paselsub_tts` : '';
     try {
       let latestSegs = segments;
-      if (voiceId.startsWith('vieneu:')) {
-        const items = segments.map((s) => ({
+      const resolvedMap = new Map<string, string>();
+      segments.forEach((s) => {
+        resolvedMap.set(String(s.id), resolveVoiceForSegment(s, speakers, settings, voiceId));
+      });
+      const vieneuSegs = segments.filter((s) => (resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
+      const builtinSegs = segments.filter((s) => !(resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
+      const nextMap = new Map<string, { audioPath: string; audioDuration?: number }>();
+      let done = 0;
+
+      if (vieneuSegs.length > 0) {
+        const items = vieneuSegs.map((s) => ({
           id: s.id,
           text: (s.dubbingText || s.translation || s.text || '.').trim() || '.',
-          voiceId,
+          voiceId: resolvedMap.get(String(s.id)) || voiceId,
           destPath: outDir ? `${outDir}\\tts_${s.id}.wav` : `tts_${s.id}.wav`,
           speed: ttsSpeed,
           startTime: s.startTime,
@@ -2351,26 +2500,33 @@ export default function App() {
           language: settings.translateTargetLang || 'vi',
           items,
         });
-        const map = new Map(res.results.filter((r) => r.success).map((r) => [String(r.id), r]));
-        latestSegs = segments.map((s) => {
-          const r = map.get(String(s.id));
-          return r ? { ...s, audioPath: r.outputPath, audioDuration: r.durationSeconds } : s;
-        });
-        setSegments(latestSegs);
-        message.success(`Hoàn tất TTS (${res.results.length - res.failed}/${res.results.length} câu).`);
-      } else {
-        let done = 0;
-        const nextMap = new Map<string, { audioPath: string; audioDuration?: number }>();
-        for (const s of segments) {
+        res.results
+          .filter((r) => r.success)
+          .forEach((r) => {
+            nextMap.set(String(r.id), { audioPath: r.outputPath, audioDuration: r.durationSeconds });
+          });
+        setSegments((prev) =>
+          prev.map((s) => {
+            const hit = nextMap.get(String(s.id));
+            return hit ? { ...s, audioPath: hit.audioPath, audioDuration: hit.audioDuration } : s;
+          }),
+        );
+        done += vieneuSegs.length;
+        setProgressPct((done / segments.length) * 100);
+      }
+
+      if (builtinSegs.length > 0) {
+        for (const s of builtinSegs) {
           if (activeOpIdRef.current !== opId) break;
           const txt = (s.dubbingText || s.translation || s.text || '').trim();
           if (!txt) {
             done += 1;
             continue;
           }
+          const segVoice = resolvedMap.get(String(s.id)) || voiceId;
           const destPath = outDir ? `${outDir}\\tts_${s.id}.mp3` : undefined;
           try {
-            const r = await api.generateTtsSingle({ text: txt, voiceId, destPath, speed: ttsSpeed, opId });
+            const r = await api.generateTtsSingle({ text: txt, voiceId: segVoice, destPath, speed: ttsSpeed, opId });
             nextMap.set(String(s.id), { audioPath: r.outputPath, audioDuration: r.durationSeconds });
             setSegments((prev) =>
               prev.map((x) =>
@@ -2384,12 +2540,13 @@ export default function App() {
           setProgressPct((done / segments.length) * 100);
           setProgressLabel(`Đang tạo TTS ${done}/${segments.length}`);
         }
-        latestSegs = segments.map((s) => {
-          const hit = nextMap.get(String(s.id));
-          return hit ? { ...s, audioPath: hit.audioPath, audioDuration: hit.audioDuration } : s;
-        });
-        message.success('Đã hoàn tất tạo TTS.');
       }
+
+      latestSegs = segments.map((s) => {
+        const hit = nextMap.get(String(s.id));
+        return hit ? { ...s, audioPath: hit.audioPath, audioDuration: hit.audioDuration } : s;
+      });
+      message.success(`Đã hoàn tất tạo TTS (${nextMap.size}/${segments.length} câu).`);
       if (fitRecheck && activeOpIdRef.current === opId) {
         await runVerifyFit(latestSegs, true);
       }
@@ -2789,6 +2946,12 @@ export default function App() {
         sourceLang: settings.translateSourceLang || 'auto',
         targetLang: settings.translateTargetLang || 'vi',
         transcribeEngine: settings.transcribeEngine || 'auto',
+        enableDiarization: Boolean(settings.diarizationEnabled && diarizationStatus?.ready),
+        numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
+        speakers,
+        voiceAssignMode: settings.voiceAssignMode || 'single',
+        defaultMaleVoice: settings.defaultMaleVoice,
+        defaultFemaleVoice: settings.defaultFemaleVoice,
         preset: settings.translatePromptPreset || 'default',
         provider: settings.translateProvider || 'custom',
         model: getModelForProvider(settings.translateProvider),
@@ -2803,6 +2966,7 @@ export default function App() {
         initialSegments: segments.length > 0 ? segments : undefined,
       });
       if (Array.isArray(res.segments)) setSegments(res.segments);
+      if (Array.isArray(res.speakers) && res.speakers.length > 0) setSpeakers(res.speakers);
       if (res.timingPlan) setTimingPlan(res.timingPlan);
       setTaskProgress((prev) =>
         prev && prev.op === 'pipeline'
@@ -2954,6 +3118,7 @@ export default function App() {
       okText: 'Xóa phụ đề',
       onConfirm: () => {
         setSegments([]);
+        setSpeakers([]);
         setSelectedId(null);
         setTimingPlan(null);
         api
@@ -3038,6 +3203,148 @@ export default function App() {
     }
   };
 
+  const handleDownloadDiarizationModels = async () => {
+    const opId = uid('diar_dl');
+    setDiarizationDownload({ active: true, pct: 1, message: 'Đang kết nối...' });
+    try {
+      const res = await api.downloadDiarizationModels(opId, false);
+      setDiarizationStatus(res.status);
+      setDiarizationDownload(null);
+      message.success('Đã tải xong 3 model nhận diện giọng nói & giới tính.');
+    } catch (err) {
+      setDiarizationDownload(null);
+      message.error(err instanceof Error ? err.message : 'Tải model thất bại');
+    }
+  };
+
+  const handleDeleteDiarizationModels = async () => {
+    try {
+      const res = await api.deleteDiarizationModels();
+      setDiarizationStatus(res.status);
+      message.success(`Đã xóa model (${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB).`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Xóa model thất bại');
+    }
+  };
+
+  const handleAnalyzeSpeakers = async () => {
+    if (!videoPath || segments.length === 0) return;
+    const opId = uid('diar');
+    activeOpIdRef.current = opId;
+    clearTaskHideTimer();
+    setBusyOp('diarize');
+    setTaskProgress({
+      op: 'diarize',
+      title: 'Tách nhân vật & Nam/Nữ',
+      status: 'running',
+      pct: 10,
+      detail: 'Đang chuẩn bị âm thanh 16kHz...',
+      steps: [
+        { id: 'extract_audio', label: 'Tách âm thanh 16kHz', status: 'active' },
+        { id: 'diarize', label: 'Tách người nói (sherpa-onnx)', status: 'pending' },
+        { id: 'align', label: 'Khớp phụ đề', status: 'pending' },
+        { id: 'gender_classify', label: 'Phân biệt Nam / Nữ', status: 'pending' },
+      ],
+    });
+    try {
+      const res = await api.analyzeSpeakers({
+        videoPath,
+        segments,
+        existingSpeakers: speakers,
+        numSpeakers: Number(settings.diarizationNumSpeakers ?? -1),
+        threshold: Number(settings.diarizationThreshold ?? 0.5),
+        opId,
+      });
+      setSegments(res.segments || segments);
+      setSpeakers(res.speakers || []);
+      setTaskProgress((prev) =>
+        prev && prev.op === 'diarize'
+          ? {
+              ...prev,
+              status: 'done',
+              pct: 100,
+              detail: `Đã nhận diện ${res.speakers?.length || 0} nhân vật`,
+              steps: prev.steps.map((s) => ({ ...s, status: 'done' })),
+            }
+          : prev,
+      );
+      scheduleDismissTaskProgress(4000);
+      message.success(`Đã phân tích ${res.speakers?.length || 0} nhân vật.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Phân tích giọng nói thất bại';
+      setTaskProgress((prev) =>
+        prev && prev.op === 'diarize'
+          ? {
+              ...prev,
+              status: 'error',
+              detail: msg,
+              steps: prev.steps.map((s) => (s.status === 'active' ? { ...s, status: 'error' } : s)),
+            }
+          : prev,
+      );
+      message.error(msg);
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const handleUpdateSpeaker = (id: string, patch: Partial<SpeakerProfile>) => {
+    setSpeakers((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const handleMergeSpeakers = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setSegments((prev) =>
+      prev.map((seg) => (seg.speakerId === sourceId ? { ...seg, speakerId: targetId } : seg)),
+    );
+    setSpeakers((prev) => prev.filter((s) => s.id !== sourceId));
+    message.success('Đã gộp nhân vật.');
+  };
+
+  const handleDeleteSpeaker = (id: string) => {
+    setSegments((prev) =>
+      prev.map((seg) => (seg.speakerId === id ? { ...seg, speakerId: null, speakerMixed: false } : seg)),
+    );
+    setSpeakers((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  const handleAddSpeaker = () => {
+    setSpeakers((prev) => {
+      const nextNum = prev.length + 1;
+      let id = `spk_${nextNum}`;
+      while (prev.some((s) => s.id === id)) {
+        id = `spk_${Date.now().toString(36).slice(-4)}`;
+      }
+      return [
+        ...prev,
+        {
+          id,
+          name: `Nhân vật ${nextNum}`,
+          gender: null,
+          genderLocked: true,
+          color: SPEAKER_PALETTE[prev.length % SPEAKER_PALETTE.length],
+        },
+      ];
+    });
+  };
+
+  const handlePlaySpeakerSample = (spk: SpeakerProfile) => {
+    if (typeof spk.sampleStart !== 'number' || typeof spk.sampleEnd !== 'number') return;
+    if (sampleStopTimerRef.current) {
+      window.clearTimeout(sampleStopTimerRef.current);
+      sampleStopTimerRef.current = null;
+    }
+    const durMs = Math.max(400, Math.min(6000, (spk.sampleEnd - spk.sampleStart) * 1000));
+    seekTo(spk.sampleStart);
+    if (!isPlaying) {
+      setPlayToggleSeq((n) => n + 1);
+    }
+    sampleStopTimerRef.current = window.setTimeout(() => {
+      setPlayToggleSeq((n) => n + 1);
+      sampleStopTimerRef.current = null;
+    }, durMs);
+  };
+
   const handleGenerateMissingTts = async () => {
     const missing = segments.filter((s) => !s.audioPath);
     if (missing.length === 0) {
@@ -3051,11 +3358,19 @@ export default function App() {
     setProgressLabel(`Đang tạo giọng thiếu (${missing.length} câu)...`);
     const outDir = dataDir ? `${dataDir}\\tts` : dirName(videoPath) ? `${dirName(videoPath)}\\paselsub_tts` : '';
     try {
-      if (voiceId.startsWith('vieneu:')) {
-        const items = missing.map((s) => ({
+      const resolvedMap = new Map<string, string>();
+      missing.forEach((s) => {
+        resolvedMap.set(String(s.id), resolveVoiceForSegment(s, speakers, settings, voiceId));
+      });
+      const vieneuMissing = missing.filter((s) => (resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
+      const builtinMissing = missing.filter((s) => !(resolvedMap.get(String(s.id)) || voiceId).startsWith('vieneu:'));
+      let done = 0;
+
+      if (vieneuMissing.length > 0) {
+        const items = vieneuMissing.map((s) => ({
           id: s.id,
           text: (s.dubbingText || s.translation || s.text || '.').trim() || '.',
-          voiceId,
+          voiceId: resolvedMap.get(String(s.id)) || voiceId,
           destPath: outDir ? `${outDir}\\tts_${s.id}.wav` : `tts_${s.id}.wav`,
           speed: ttsSpeed,
           startTime: s.startTime,
@@ -3073,14 +3388,18 @@ export default function App() {
             return r ? { ...s, audioPath: r.outputPath, audioDuration: r.durationSeconds } : s;
           }),
         );
-      } else {
-        let done = 0;
-        for (const s of missing) {
+        done += vieneuMissing.length;
+        setProgressPct((done / missing.length) * 100);
+      }
+
+      if (builtinMissing.length > 0) {
+        for (const s of builtinMissing) {
           if (activeOpIdRef.current !== opId) break;
           const txt = (s.dubbingText || s.translation || s.text || '').trim();
           if (txt) {
+            const segVoice = resolvedMap.get(String(s.id)) || voiceId;
             const destPath = outDir ? `${outDir}\\tts_${s.id}.mp3` : undefined;
-            const r = await api.generateTtsSingle({ text: txt, voiceId, destPath, speed: ttsSpeed, opId });
+            const r = await api.generateTtsSingle({ text: txt, voiceId: segVoice, destPath, speed: ttsSpeed, opId });
             setSegments((prev) =>
               prev.map((x) =>
                 x.id === s.id ? { ...x, audioPath: r.outputPath, audioDuration: r.durationSeconds } : x,
@@ -3197,6 +3516,7 @@ export default function App() {
           setVideoPath('');
           setMediaInfo(null);
           setSegments([]);
+          setSpeakers([]);
           setSelectedId(null);
           setTimingPlan(null);
         }}
@@ -3222,6 +3542,9 @@ export default function App() {
               settings={settings}
               videoPath={videoPath}
               hasSegments={segments.length > 0}
+              speakers={speakers}
+              voices={voices}
+              diarizationStatus={diarizationStatus}
               selectedVoice={selectedVoice}
               voiceId={voiceId}
               ttsSpeed={ttsSpeed}
@@ -3247,7 +3570,20 @@ export default function App() {
               }}
               onChangeFitRecheck={setFitRecheck}
               onChangeGlobalVoiceRate={setGlobalVoiceRate}
-              onOpenVoicePicker={() => setVoicePickerOpen(true)}
+              onOpenVoicePicker={() => {
+                setVoicePickerTarget({ kind: 'default', initialGender: 'all', title: 'Chọn giọng đọc' });
+                setVoicePickerOpen(true);
+              }}
+              onPickGenderVoice={(gender) => {
+                setVoicePickerTarget({
+                  kind: gender,
+                  initialGender: gender,
+                  title: gender === 'male' ? 'Chọn giọng Nam mặc định' : 'Chọn giọng Nữ mặc định',
+                });
+                setVoicePickerOpen(true);
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onAnalyzeSpeakers={handleAnalyzeSpeakers}
               onTranscribe={handleTranscribe}
               onTranslate={handleTranslate}
               onFetchModels={handleFetchModels}
@@ -3309,6 +3645,30 @@ export default function App() {
               segments={segments}
               selectedId={selectedId}
               currentTime={currentTime}
+              speakers={speakers}
+              voices={voices}
+              diarizationStatus={diarizationStatus}
+              defaultMaleVoice={settings.defaultMaleVoice}
+              defaultFemaleVoice={settings.defaultFemaleVoice}
+              defaultVoiceId={voiceId}
+              busyAnalyzingSpeakers={busyOp === 'diarize'}
+              hasVideo={Boolean(videoPath)}
+              onAnalyzeSpeakers={handleAnalyzeSpeakers}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onUpdateSpeaker={handleUpdateSpeaker}
+              onMergeSpeakers={handleMergeSpeakers}
+              onDeleteSpeaker={handleDeleteSpeaker}
+              onAddSpeaker={handleAddSpeaker}
+              onPickSpeakerVoice={(spk) => {
+                setVoicePickerTarget({
+                  kind: 'speaker',
+                  speakerId: spk.id,
+                  initialGender: spk.gender === 'nam' ? 'male' : spk.gender === 'nữ' ? 'female' : 'all',
+                  title: `Chọn giọng cho ${spk.name}`,
+                });
+                setVoicePickerOpen(true);
+              }}
+              onPlaySpeakerSample={handlePlaySpeakerSample}
               onSelect={(id) => {
               setSelectedId(id);
               setSelectedSegmentIds([id]);
@@ -3435,10 +3795,28 @@ export default function App() {
         open={voicePickerOpen}
         voices={voices}
         favorites={favorites}
-        selectedVoiceId={voiceId}
+        selectedVoiceId={
+          voicePickerTarget.kind === 'male'
+            ? settings.defaultMaleVoice || ''
+            : voicePickerTarget.kind === 'female'
+              ? settings.defaultFemaleVoice || ''
+              : voicePickerTarget.kind === 'speaker'
+                ? speakers.find((s) => s.id === voicePickerTarget.speakerId)?.voiceId || ''
+                : voiceId
+        }
+        title={voicePickerTarget.title}
+        initialGender={voicePickerTarget.initialGender}
         onSelect={(vId) => {
-          setVoiceId(vId);
-          updateSetting({ defaultTtsVoice: vId });
+          if (voicePickerTarget.kind === 'male') {
+            updateSetting({ defaultMaleVoice: vId });
+          } else if (voicePickerTarget.kind === 'female') {
+            updateSetting({ defaultFemaleVoice: vId });
+          } else if (voicePickerTarget.kind === 'speaker' && voicePickerTarget.speakerId) {
+            handleUpdateSpeaker(voicePickerTarget.speakerId, { voiceId: vId });
+          } else {
+            setVoiceId(vId);
+            updateSetting({ defaultTtsVoice: vId });
+          }
         }}
         onToggleFavorite={handleToggleFavorite}
         onClose={() => setVoicePickerOpen(false)}
@@ -3583,6 +3961,20 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        voices={voices}
+        diarizationStatus={diarizationStatus}
+        diarizationDownload={diarizationDownload}
+        onDownloadDiarizationModels={handleDownloadDiarizationModels}
+        onDeleteDiarizationModels={handleDeleteDiarizationModels}
+        onRefreshDiarizationStatus={refreshDiarizationStatus}
+        onPickGenderVoice={(gender) => {
+          setVoicePickerTarget({
+            kind: gender,
+            initialGender: gender,
+            title: gender === 'male' ? 'Chọn giọng Nam mặc định' : 'Chọn giọng Nữ mặc định',
+          });
+          setVoicePickerOpen(true);
+        }}
         onSaved={setSettings}
         onClose={() => setSettingsOpen(false)}
       />

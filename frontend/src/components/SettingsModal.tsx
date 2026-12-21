@@ -1,11 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
 import { api } from '../api';
-import type { AppSettings, TempStorageInfo } from '../types';
+import type { AppSettings, DiarizationStatus, TempStorageInfo, VoiceItem } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
+  voices?: VoiceItem[];
+  diarizationStatus?: DiarizationStatus | null;
+  diarizationDownload?: { active: boolean; pct: number; message: string } | null;
+  onDownloadDiarizationModels?: () => void;
+  onDeleteDiarizationModels?: () => void;
+  onRefreshDiarizationStatus?: () => void;
+  onPickGenderVoice?: (gender: 'male' | 'female') => void;
   onSaved: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -39,6 +46,13 @@ const API_KEY_FIELDS: Array<{ key: keyof AppSettings; label: string; placeholder
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
+  voices = [],
+  diarizationStatus = null,
+  diarizationDownload = null,
+  onDownloadDiarizationModels,
+  onDeleteDiarizationModels,
+  onRefreshDiarizationStatus,
+  onPickGenderVoice,
   onSaved,
   onClose,
 }) => {
@@ -56,6 +70,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       projectsDir: settings.projectsDir || '',
       tempAudioDir: settings.tempAudioDir || '',
       capcutTdid: settings.capcutTdid || '',
+      diarizationThreshold: settings.diarizationThreshold ?? 0.5,
+      diarizationNumSpeakers: settings.diarizationNumSpeakers ?? -1,
+      defaultMaleVoice: settings.defaultMaleVoice || '',
+      defaultFemaleVoice: settings.defaultFemaleVoice || '',
       customApiEndpoint: settings.customApiEndpoint || '',
       customApiKey: settings.customApiKey || '',
       deepseekApiKey: settings.deepseekApiKey || '',
@@ -79,6 +97,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       },
     });
     api.getTempInfo().then(setTempInfo).catch(() => setTempInfo(null));
+    onRefreshDiarizationStatus?.();
   }, [open, settings]);
 
   if (!open) return null;
@@ -397,6 +416,165 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={String(draft.capcutTdid || '')}
                   onChange={(e) => setDraft((p) => ({ ...p, capcutTdid: e.target.value }))}
                 />
+              </div>
+
+              <div className="settings-diar-card">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="settings-diar-title">Nhận diện nhân vật &amp; phân biệt Nam / Nữ</div>
+                    <div className="settings-hint" style={{ marginTop: 2 }}>
+                      Dùng sherpa-onnx (Pyannote 3.0 + 3D-Speaker) và ECAPA-TDNN gender q8 v2 (offline CPU).
+                    </div>
+                  </div>
+                  <span
+                    className={`settings-diar-status${diarizationStatus?.ready ? ' is-ready' : ''}`}
+                  >
+                    {diarizationStatus?.ready
+                      ? `Sẵn sàng (${formatBytes(diarizationStatus.totalSizeBytes)})`
+                      : diarizationStatus
+                        ? 'Chưa tải đủ model'
+                        : 'Đang kiểm tra…'}
+                  </span>
+                </div>
+
+                {diarizationStatus && !diarizationStatus.runtimeReady && (
+                  <div className="settings-diar-warn">
+                    Thiếu thư viện Python:{' '}
+                    {Object.entries(diarizationStatus.packages)
+                      .filter(([, ok]) => !ok)
+                      .map(([name]) => name)
+                      .join(', ')}
+                    . Hãy cài qua <code>pip install -r requirements.txt</code>.
+                  </div>
+                )}
+
+                {diarizationStatus?.models && (
+                  <div className="settings-diar-models">
+                    {diarizationStatus.models.map((m) => (
+                      <div key={m.id} className="settings-diar-model-row">
+                        <span
+                          className="material-symbols-rounded"
+                          style={{
+                            fontSize: 15,
+                            color: m.downloaded ? 'var(--green)' : 'var(--faint)',
+                          }}
+                        >
+                          {m.downloaded ? 'check_circle' : 'radio_button_unchecked'}
+                        </span>
+                        <span className="flex-1 min-w-0 truncate">{m.label}</span>
+                        <span className="settings-diar-size">
+                          {formatBytes(m.downloaded ? m.sizeBytes : m.expectedSizeBytes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {diarizationDownload?.active && (
+                  <div className="settings-diar-progress">
+                    <div className="settings-diar-progress-track">
+                      <div
+                        className="settings-diar-progress-fill"
+                        style={{ width: `${Math.min(100, Math.max(2, diarizationDownload.pct))}%` }}
+                      />
+                    </div>
+                    <div className="settings-hint">
+                      {diarizationDownload.message || `Đang tải… ${diarizationDownload.pct.toFixed(0)}%`}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn--primary"
+                    style={{ height: 30, fontSize: 11.5, padding: '0 12px' }}
+                    disabled={Boolean(diarizationDownload?.active) || Boolean(diarizationStatus?.modelsReady)}
+                    onClick={onDownloadDiarizationModels}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                      download
+                    </span>
+                    {diarizationStatus?.modelsReady
+                      ? 'Đã tải đủ model'
+                      : `Tải model (~${formatBytes(diarizationStatus?.expectedTotalBytes || 62_609_903)})`}
+                  </button>
+                  {diarizationStatus && diarizationStatus.totalSizeBytes > 0 && (
+                    <button
+                      type="button"
+                      className="btn-sec"
+                      style={{ height: 30, fontSize: 11.5 }}
+                      disabled={Boolean(diarizationDownload?.active)}
+                      onClick={onDeleteDiarizationModels}
+                    >
+                      Xóa model
+                    </button>
+                  )}
+                </div>
+
+                <div className="settings-field" style={{ marginTop: 4 }}>
+                  <div className="flex justify-between items-center">
+                    <label style={{ margin: 0 }}>Độ nhạy gom cụm (threshold)</label>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11.5, color: 'var(--accent)' }}>
+                      {Number(draft.diarizationThreshold ?? 0.5).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.35}
+                    max={0.75}
+                    step={0.01}
+                    value={Number(draft.diarizationThreshold ?? 0.5)}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, diarizationThreshold: parseFloat(e.target.value) }))
+                    }
+                    style={{ width: '100%' }}
+                  />
+                  <span className="settings-hint">
+                    Thấp hơn = tách nhiều nhân vật hơn; cao hơn = gộp chặt hơn.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="settings-field">
+                    <label>Giọng Nam mặc định</label>
+                    <button
+                      type="button"
+                      className="btn-sec w-full justify-between"
+                      style={{ height: 30, fontSize: 11.5, overflow: 'hidden' }}
+                      onClick={() => onPickGenderVoice?.('male')}
+                    >
+                      <span className="truncate">
+                        {voices.find((v) => v.voiceId === (settings.defaultMaleVoice || draft.defaultMaleVoice))
+                          ?.label ||
+                          settings.defaultMaleVoice ||
+                          'Chọn giọng nam'}
+                      </span>
+                      <span className="material-symbols-rounded" style={{ fontSize: 14, flexShrink: 0 }}>
+                        unfold_more
+                      </span>
+                    </button>
+                  </div>
+                  <div className="settings-field">
+                    <label>Giọng Nữ mặc định</label>
+                    <button
+                      type="button"
+                      className="btn-sec w-full justify-between"
+                      style={{ height: 30, fontSize: 11.5, overflow: 'hidden' }}
+                      onClick={() => onPickGenderVoice?.('female')}
+                    >
+                      <span className="truncate">
+                        {voices.find((v) => v.voiceId === (settings.defaultFemaleVoice || draft.defaultFemaleVoice))
+                          ?.label ||
+                          settings.defaultFemaleVoice ||
+                          'Chọn giọng nữ'}
+                      </span>
+                      <span className="material-symbols-rounded" style={{ fontSize: 14, flexShrink: 0 }}>
+                        unfold_more
+                      </span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
           )}

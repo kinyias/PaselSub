@@ -2,15 +2,32 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
-import type { OverlayItem, Segment } from '../types';
+import type { DiarizationStatus, OverlayItem, Segment, SpeakerProfile, VoiceItem } from '../types';
 import { fmtTime } from '../utils';
 import { FontPickerModal } from './FontPickerModal';
 import { OverlayInspector } from './OverlayInspector';
+import { SpeakerCastPanel } from './SpeakerCastPanel';
 
 interface RightPanelProps {
   segments: Segment[];
   selectedId: string | null;
   currentTime: number;
+  speakers?: SpeakerProfile[];
+  voices?: VoiceItem[];
+  diarizationStatus?: DiarizationStatus | null;
+  defaultMaleVoice?: string;
+  defaultFemaleVoice?: string;
+  defaultVoiceId?: string;
+  busyAnalyzingSpeakers?: boolean;
+  hasVideo?: boolean;
+  onAnalyzeSpeakers?: () => void;
+  onOpenSettings?: () => void;
+  onUpdateSpeaker?: (id: string, patch: Partial<SpeakerProfile>) => void;
+  onMergeSpeakers?: (sourceId: string, targetId: string) => void;
+  onDeleteSpeaker?: (id: string) => void;
+  onAddSpeaker?: () => void;
+  onPickSpeakerVoice?: (speaker: SpeakerProfile) => void;
+  onPlaySpeakerSample?: (speaker: SpeakerProfile) => void;
   onSelect: (id: string) => void;
   onSeek: (time: number) => void;
   onUpdateSegment: (id: string, patch: Partial<Segment>) => void;
@@ -42,6 +59,22 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   segments,
   selectedId,
   currentTime,
+  speakers = [],
+  voices = [],
+  diarizationStatus = null,
+  defaultMaleVoice,
+  defaultFemaleVoice,
+  defaultVoiceId = '',
+  busyAnalyzingSpeakers = false,
+  hasVideo = false,
+  onAnalyzeSpeakers,
+  onOpenSettings,
+  onUpdateSpeaker,
+  onMergeSpeakers,
+  onDeleteSpeaker,
+  onAddSpeaker,
+  onPickSpeakerVoice,
+  onPlaySpeakerSample,
   onSelect,
   onSeek,
   onUpdateSegment,
@@ -68,7 +101,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const subtitleFonts = useSubtitleFonts();
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
-  const [tab, setTab] = useState<'subs' | 'props'>('subs');
+  const [tab, setTab] = useState<'subs' | 'speakers' | 'props'>('subs');
+  const [speakerFilter, setSpeakerFilter] = useState<string>('all');
   const [propSubTab, setPropSubTab] = useState<'style' | 'transform'>('style');
   const [applyAllStyle, setApplyAllStyle] = useState(true);
   const [query, setQuery] = useState('');
@@ -120,9 +154,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     return { tts, translated, original, missingAudio, untranslated };
   }, [segments]);
 
+  const speakerById = useMemo(() => {
+    const map = new Map<string, SpeakerProfile>();
+    speakers.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [speakers]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return segments.filter((s) => {
+      if (speakerFilter !== 'all') {
+        if (speakerFilter === '__unassigned__' && s.speakerId) return false;
+        if (speakerFilter !== '__unassigned__' && s.speakerId !== speakerFilter) return false;
+      }
       const hasTrans = Boolean((s.translation || '').trim());
       if (filter === 'untranslated' && hasTrans) return false;
       if (filter === 'missing-audio' && s.audioPath) return false;
@@ -138,7 +182,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         (s.dubbingText || '').toLowerCase().includes(q)
       );
     });
-  }, [segments, query, filter]);
+  }, [segments, query, filter, speakerFilter]);
 
   const selectedSeg = useMemo(
     () => segments.find((s) => s.id === selectedId) || null,
@@ -226,6 +270,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           Phụ đề
         </button>
         <button
+          id="right-tab-speakers-btn"
+          type="button"
+          className={tab === 'speakers' ? 'active' : ''}
+          onClick={() => setTab('speakers')}
+          title="Quản lý nhân vật & giới tính"
+        >
+          <span className="material-symbols-rounded">groups</span>
+          Nhân vật{speakers.length > 0 ? ` (${speakers.length})` : ''}
+        </button>
+        <button
           id="right-tab-props-btn"
           type="button"
           className={tab === 'props' ? 'active' : ''}
@@ -263,7 +317,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   id="total-segments-badge-r"
                   style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--mut)' }}
                 >
-                  {segments.length} phân đoạn
+                  {filtered.length !== segments.length
+                    ? `${filtered.length} / ${segments.length} câu`
+                    : `${segments.length} phân đoạn`}
                 </span>
                 <button
                   type="button"
@@ -417,6 +473,33 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
 
             {/* Colored status dots counter + actions */}
+            {speakers.length > 0 && (
+              <div className="speaker-filter-bar">
+                <button
+                  type="button"
+                  className={`speaker-filter-chip${speakerFilter === 'all' ? ' active' : ''}`}
+                  onClick={() => setSpeakerFilter('all')}
+                >
+                  Mọi NV
+                </button>
+                {speakers.map((spk) => (
+                  <button
+                    key={spk.id}
+                    type="button"
+                    className={`speaker-filter-chip${speakerFilter === spk.id ? ' active' : ''}`}
+                    onClick={() => setSpeakerFilter(speakerFilter === spk.id ? 'all' : spk.id)}
+                    title={`${spk.name}${spk.gender ? ` (${spk.gender})` : ''}`}
+                  >
+                    <span
+                      className="speaker-dot"
+                      style={{ width: 6, height: 6, background: spk.color || '#5b9bd5' }}
+                    />
+                    <span className="truncate" style={{ maxWidth: 74 }}>{spk.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex flex-col gap-1.5">
               <div
                 id="audio-status-counter"
@@ -549,6 +632,50 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                         {fmtTime(seg.startTime, true)} → {fmtTime(seg.endTime, true)}
                       </span>
 
+                      {speakers.length > 0 && (
+                        <span
+                          className="seg-speaker-pill-wrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span
+                            className="speaker-dot"
+                            style={{
+                              width: 6,
+                              height: 6,
+                              background: (seg.speakerId && speakerById.get(seg.speakerId)?.color) || '#666',
+                            }}
+                          />
+                          <select
+                            className="seg-speaker-select"
+                            value={seg.speakerId || ''}
+                            onChange={(e) =>
+                              onUpdateSegment(seg.id, {
+                                speakerId: e.target.value || null,
+                                speakerMixed: false,
+                              })
+                            }
+                            aria-label="Chọn nhân vật cho câu này"
+                          >
+                            <option value="">—</option>
+                            {speakers.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {sp.gender === 'nam' ? '♂ ' : sp.gender === 'nữ' ? '♀ ' : ''}
+                                {sp.name}
+                              </option>
+                            ))}
+                          </select>
+                          {seg.speakerMixed && (
+                            <span
+                              className="material-symbols-rounded"
+                              style={{ fontSize: 12, color: 'var(--accent)' }}
+                              title="Phát hiện có từ 2 người nói chồng giọng"
+                            >
+                              warning
+                            </span>
+                          )}
+                        </span>
+                      )}
+
                       <span className="flex items-center gap-1 ml-auto">
                         {hasTts && (
                           <button
@@ -662,8 +789,32 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             )}
           </div>
         </div>
+      ) : tab === 'speakers' ? (
+        <SpeakerCastPanel
+          speakers={speakers}
+          segments={segments}
+          voices={voices}
+          diarizationStatus={diarizationStatus}
+          defaultMaleVoice={defaultMaleVoice}
+          defaultFemaleVoice={defaultFemaleVoice}
+          defaultVoiceId={defaultVoiceId}
+          busyAnalyzing={busyAnalyzingSpeakers}
+          hasVideo={hasVideo}
+          onAnalyzeSpeakers={() => onAnalyzeSpeakers?.()}
+          onOpenSettings={() => onOpenSettings?.()}
+          onUpdateSpeaker={(id, patch) => onUpdateSpeaker?.(id, patch)}
+          onMergeSpeakers={(src, dst) => onMergeSpeakers?.(src, dst)}
+          onDeleteSpeaker={(id) => onDeleteSpeaker?.(id)}
+          onAddSpeaker={() => onAddSpeaker?.()}
+          onPickSpeakerVoice={(spk) => onPickSpeakerVoice?.(spk)}
+          onPlaySample={(spk) => onPlaySpeakerSample?.(spk)}
+          onFilterBySpeaker={(sid) => {
+            setSpeakerFilter(sid);
+            setTab('subs');
+          }}
+        />
       ) : (
-        /* ═══ Tab 2: Properties Inspector (1:1 with reference #right-tab-props) ═══ */
+        /* ═══ Tab 3: Properties Inspector (1:1 with reference #right-tab-props) ═══ */
         <div id="right-tab-props" className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {selectedOverlay || (overlays.length > 0 && !selectedSeg) ? (
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12 }}>
