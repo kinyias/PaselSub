@@ -3,6 +3,9 @@ websockets>=12.0
 fastapi>=0.110.0
 uvicorn>=0.29.0
 python-multipart>=0.0.9
+numpy
+onnxruntime
+sherpa-onnx
 # Optional:
 # pywebview>=5.0         # Required only for desktop window launcher (run_app.py)
 # edge-tts>=6.1.0        # Required only when using Edge TTS engine
