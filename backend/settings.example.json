@@ -41,5 +41,14 @@
             "gpuSlot": "on",
             "temperature": 0.5
         }
+    },
+    "ocr": {
+        "engine": "rapidocr",
+        "rapidocrModelSize": "small",
+        "visionProvider": "auto",
+        "visionModel": "",
+        "autoTranslate": true,
+        "targetLang": "vi",
+        "sourceLang": "auto"
     }
 }

@@ -1,5 +1,65 @@
 export type ViewMode = 'transcript' | 'voices' | 'generate';
 
+export type OcrEngine = 'rapidocr' | 'vision';
+export type OcrModelSize = 'tiny' | 'small' | 'medium';
+export type OcrVisionProvider = 'auto' | 'custom' | 'gemini' | 'openai' | 'grok' | 'groq';
+
+export interface OcrSettings {
+  engine: OcrEngine;
+  rapidocrModelSize: OcrModelSize;
+  visionProvider: OcrVisionProvider;
+  visionModel: string;
+  autoTranslate: boolean;
+  targetLang: string;
+  sourceLang: string;
+}
+
+export interface OcrVisionProviderInfo {
+  configured: boolean;
+  defaultModel: string;
+}
+
+export interface OcrStatus {
+  rapidocrAvailable: boolean;
+  rapidocrVersion: string | null;
+  ocrVersion: string;
+  ppocrv6Sizes: OcrModelSize[];
+  loadedSizes: OcrModelSize[];
+  visionProviders: Record<string, OcrVisionProviderInfo>;
+  customModelsList: Array<{ value: string; label: string }>;
+  providerModelsMap: Record<string, Array<{ value: string; label: string }>>;
+  settings: OcrSettings;
+}
+
+export interface OcrLine {
+  text: string;
+  confidence: number;
+  box: number[][];
+}
+
+export interface OcrExtractResponse {
+  success: boolean;
+  text: string;
+  translated: string;
+  translateError?: string;
+  detectedLang?: string;
+  lines: OcrLine[];
+  engine: OcrEngine;
+  ocrVersion?: string;
+  modelSize?: string;
+  provider?: string;
+  model?: string;
+  elapsedMs: number;
+}
+
+export interface OcrTranslateResponse {
+  success: boolean;
+  translated: string;
+  provider?: string;
+  model?: string;
+  elapsedMs: number;
+}
+
 export type OverlayType = 'text' | 'rect' | 'image' | 'blur';
 export type BlurStyle =
   | 'gaussian'
@@ -246,6 +306,7 @@ export interface AppSettings {
       temperature?: number;
     };
   };
+  ocr?: OcrSettings;
   [key: string]: unknown;
 }
 

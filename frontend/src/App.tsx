@@ -2943,6 +2943,77 @@ export default function App() {
     }
   };
 
+  const handleInsertOcrOverlays = (
+    text: string,
+    roi: { x: number; y: number; width: number; height: number } | null,
+    withBlur: boolean,
+  ) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const dur = mediaInfo?.duration || 30;
+    const start = Math.max(0, Math.min(currentTime, Math.max(0, dur - 0.5)));
+    const end = Math.min(dur, start + 5);
+    const x = roi ? Math.max(0, Math.min(90, Number(roi.x.toFixed(2)))) : 20;
+    const y = roi ? Math.max(0, Math.min(94, Number(roi.y.toFixed(2)))) : 12;
+    const width = roi ? Math.max(10, Math.min(100 - x, Number(roi.width.toFixed(2)))) : 60;
+    const height = roi ? Math.max(6, Math.min(100 - y, Number(roi.height.toFixed(2)))) : 12;
+    const nextLayer = overlays.length + 1;
+
+    const toAdd: OverlayItem[] = [];
+    if (withBlur) {
+      toAdd.push({
+        id: uid('ov'),
+        type: 'blur',
+        label: 'OCR Blur',
+        layer: nextLayer,
+        startTime: start,
+        endTime: end,
+        x,
+        y,
+        width,
+        height,
+        visible: true,
+        blurStyle: 'blurStrip',
+        blurOpacity: 120,
+        softness: 0.5,
+        pixelSize: 16,
+        stripDarkness: 35,
+        frostGrain: 30,
+        delogoBand: 4,
+      });
+    }
+
+    const textId = uid('ov');
+    const estimatedFont = Math.max(18, Math.min(44, Math.round(height * 1.9)));
+    toAdd.push({
+      id: textId,
+      type: 'text',
+      label: 'OCR Text',
+      layer: nextLayer + (withBlur ? 1 : 0),
+      startTime: start,
+      endTime: end,
+      x,
+      y,
+      width,
+      height,
+      visible: true,
+      text: clean,
+      fontFamily: 'Manrope',
+      fontSize: estimatedFont,
+      fontColor: '#ffffff',
+      opacity: 1,
+      bgEnabled: !withBlur,
+      backgroundColor: '#000000',
+      bgOpacity: 0.55,
+      strokeEnabled: withBlur,
+      strokeColor: '#000000',
+      strokeWidth: 15,
+    });
+
+    setOverlays((prev) => [...prev, ...toAdd]);
+    setSelectedOverlayId(textId);
+  };
+
   const handleChangeOverlayImage = async (id: string) => {
     try {
       const res = await api.openMediaDialog();
@@ -3890,6 +3961,7 @@ export default function App() {
               onAddOverlay={handleAddOverlay}
               onAddImageOverlay={handleAddImageOverlay}
               onUpdateOverlay={handleUpdateOverlay}
+              onInsertOcrOverlays={handleInsertOcrOverlays}
               taskProgress={taskProgress}
               onDismissTaskProgress={() => {
                 clearTaskHideTimer();

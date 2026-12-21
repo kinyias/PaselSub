@@ -32,6 +32,7 @@ from core.ws_manager import ws_manager
 from router.batch import router as batch_router
 from router.compute_time_plan import router as timing_router
 from router.diarization import router as diarization_router
+from router.ocr import router as ocr_router
 from router.export import router as export_router
 from router.pipeline import router as pipeline_router
 from router.project import router as project_router
@@ -96,6 +97,7 @@ app.include_router(pipeline_router)
 app.include_router(project_router)
 app.include_router(batch_router)
 app.include_router(diarization_router)
+app.include_router(ocr_router)
 
 
 @app.get("/health")

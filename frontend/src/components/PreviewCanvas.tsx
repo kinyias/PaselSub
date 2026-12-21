@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { streamFileUrl } from '../api';
+import { streamFileUrl, api } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
 import { getActiveSubtitlePage } from '../utils';
 import type {
@@ -7,12 +7,15 @@ import type {
   BatchQueueItem,
   BlurStyle,
   MediaInfo,
+  OcrSettings,
+  OcrStatus,
   OverlayItem,
   Segment,
   TaskProgressState,
 } from '../types';
 import { baseName } from '../utils';
 import { BlurOverlayPreview } from './BlurOverlayPreview';
+import { OcrToolPanel, type OcrPanelStatusMessage } from './OcrToolPanel';
 
 interface PreviewCanvasProps {
   videoPath: string;
@@ -39,6 +42,11 @@ interface PreviewCanvasProps {
   onAddOverlay?: (type: 'text' | 'rect' | 'blur', blurStyle?: BlurStyle) => void;
   onAddImageOverlay?: () => void;
   onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
+  onInsertOcrOverlays?: (
+    text: string,
+    roi: { x: number; y: number; width: number; height: number } | null,
+    withBlur: boolean,
+  ) => void;
   taskProgress?: TaskProgressState | null;
   onDismissTaskProgress?: () => void;
   seekRequest: { time: number; seq: number } | null;
@@ -85,6 +93,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onAddOverlay,
   onAddImageOverlay,
   onUpdateOverlay,
+  onInsertOcrOverlays,
   taskProgress,
   onDismissTaskProgress,
   seekRequest,
@@ -128,6 +137,31 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [blurMenuOpen, setBlurMenuOpen] = useState(false);
   const blurMenuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // OCR tool state (RapidOCR PP-OCRv6 & Vision AI)
+  const [ocrPanelOpen, setOcrPanelOpen] = useState(false);
+  const [ocrDrawMode, setOcrDrawMode] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState<OcrStatus | null>(null);
+  const [ocrSettings, setOcrSettings] = useState<OcrSettings>({
+    engine: 'rapidocr',
+    rapidocrModelSize: 'small',
+    visionProvider: 'auto',
+    visionModel: '',
+    autoTranslate: true,
+    targetLang: 'vi',
+    sourceLang: 'auto',
+  });
+  const [ocrMessage, setOcrMessage] = useState<OcrPanelStatusMessage | null>(null);
+  const [ocrCropPreview, setOcrCropPreview] = useState('');
+  const [ocrResultMeta, setOcrResultMeta] = useState('');
+  const [ocrOriginalText, setOcrOriginalText] = useState('');
+  const [ocrTranslatedText, setOcrTranslatedText] = useState('');
+  const [ocrHasResult, setOcrHasResult] = useState(false);
+  const [ocrSelRect, setOcrSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const ocrDragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const ocrLastRoiPctRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const ocrSettingsTimerRef = useRef<number | null>(null);
   const ovDragRef = useRef<{
     id: string;
     mode: 'move' | 'resize';
@@ -152,6 +186,322 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     document.addEventListener('mousedown', onDocDown);
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [blurMenuOpen]);
+
+  const refreshOcrStatus = async () => {
+    try {
+      const st = await api.getOcrStatus();
+      setOcrStatus(st);
+      if (st.settings) setOcrSettings(st.settings);
+    } catch {
+      // Backend might be restarting or offline
+    }
+  };
+
+  useEffect(() => {
+    if (!ocrPanelOpen) return;
+    refreshOcrStatus();
+  }, [ocrPanelOpen]);
+
+  useEffect(() => {
+    if (!ocrPanelOpen && !ocrDrawMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (ocrDrawMode) {
+        setOcrDrawMode(false);
+        setOcrSelRect(null);
+        ocrDragStartRef.current = null;
+        e.preventDefault();
+      } else if (ocrPanelOpen) {
+        setOcrPanelOpen(false);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ocrPanelOpen, ocrDrawMode]);
+
+  const handleUpdateOcrSettings = (patch: Partial<OcrSettings>) => {
+    setOcrSettings((prev) => ({ ...prev, ...patch }));
+    const immediate = !('visionModel' in patch);
+    if (immediate) {
+      api.updateOcrSettings(patch).catch(() => {});
+    } else {
+      if (ocrSettingsTimerRef.current) window.clearTimeout(ocrSettingsTimerRef.current);
+      ocrSettingsTimerRef.current = window.setTimeout(() => {
+        api.updateOcrSettings(patch).catch(() => {});
+      }, 450);
+    }
+  };
+
+  const cropVideoForOcr = (selInFrame: { x: number; y: number; w: number; h: number } | null) => {
+    const video = videoRef.current;
+    const frame = previewFrameRef.current;
+    if (!video || !frame || !video.videoWidth || !video.videoHeight) {
+      throw new Error('Hãy mở video trước khi quét OCR.');
+    }
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width < 1 || frameRect.height < 1) {
+      throw new Error('Khung preview chưa sẵn sàng.');
+    }
+
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const videoAspect = vw / vh;
+    const frameAspect = frameRect.width / frameRect.height;
+
+    const rx = selInFrame ? selInFrame.x : 0;
+    const ry = selInFrame ? selInFrame.y : 0;
+    const rw = selInFrame ? selInFrame.w : frameRect.width;
+    const rh = selInFrame ? selInFrame.h : frameRect.height;
+
+    let sx = 0;
+    let sy = 0;
+    let sw = vw;
+    let sh = vh;
+    let roiPct = { x: 0, y: 0, width: 100, height: 100 };
+
+    if (aspectRatio === 'original') {
+      // object-fit: contain — compute actual rendered video rect inside frame
+      let renderW: number;
+      let renderH: number;
+      let offX: number;
+      let offY: number;
+      if (videoAspect > frameAspect) {
+        renderW = frameRect.width;
+        renderH = renderW / videoAspect;
+        offX = 0;
+        offY = (frameRect.height - renderH) / 2;
+      } else {
+        renderH = frameRect.height;
+        renderW = renderH * videoAspect;
+        offX = (frameRect.width - renderW) / 2;
+        offY = 0;
+      }
+      const ix1 = Math.max(rx, offX);
+      const iy1 = Math.max(ry, offY);
+      const ix2 = Math.min(rx + rw, offX + renderW);
+      const iy2 = Math.min(ry + rh, offY + renderH);
+      const iw = ix2 - ix1;
+      const ih = iy2 - iy1;
+      if (iw < 6 || ih < 6) {
+        throw new Error('Vùng chọn nằm ngoài khung hình video hoặc quá nhỏ.');
+      }
+      sx = Math.max(0, Math.round(((ix1 - offX) / renderW) * vw));
+      sy = Math.max(0, Math.round(((iy1 - offY) / renderH) * vh));
+      sw = Math.min(vw - sx, Math.max(1, Math.round((iw / renderW) * vw)));
+      sh = Math.min(vh - sy, Math.max(1, Math.round((ih / renderH) * vh)));
+      roiPct = {
+        x: Number(((ix1 / frameRect.width) * 100).toFixed(2)),
+        y: Number(((iy1 / frameRect.height) * 100).toFixed(2)),
+        width: Number(((iw / frameRect.width) * 100).toFixed(2)),
+        height: Number(((ih / frameRect.height) * 100).toFixed(2)),
+      };
+    } else {
+      // object-fit: cover — video fills frame completely and may be cropped at edges
+      let renderW: number;
+      let renderH: number;
+      let offX: number;
+      let offY: number;
+      if (videoAspect > frameAspect) {
+        renderH = frameRect.height;
+        renderW = renderH * videoAspect;
+        offX = (frameRect.width - renderW) / 2;
+        offY = 0;
+      } else {
+        renderW = frameRect.width;
+        renderH = renderW / videoAspect;
+        offX = 0;
+        offY = (frameRect.height - renderH) / 2;
+      }
+      const ix1 = Math.max(0, rx);
+      const iy1 = Math.max(0, ry);
+      const ix2 = Math.min(frameRect.width, rx + rw);
+      const iy2 = Math.min(frameRect.height, ry + rh);
+      const iw = ix2 - ix1;
+      const ih = iy2 - iy1;
+      if (iw < 6 || ih < 6) {
+        throw new Error('Vùng chọn quá nhỏ.');
+      }
+      sx = Math.max(0, Math.min(vw - 1, Math.round(((ix1 - offX) / renderW) * vw)));
+      sy = Math.max(0, Math.min(vh - 1, Math.round(((iy1 - offY) / renderH) * vh)));
+      sw = Math.max(1, Math.min(vw - sx, Math.round((iw / renderW) * vw)));
+      sh = Math.max(1, Math.min(vh - sy, Math.round((ih / renderH) * vh)));
+      roiPct = {
+        x: Number(((ix1 / frameRect.width) * 100).toFixed(2)),
+        y: Number(((iy1 / frameRect.height) * 100).toFixed(2)),
+        width: Number(((iw / frameRect.width) * 100).toFixed(2)),
+        height: Number(((ih / frameRect.height) * 100).toFixed(2)),
+      };
+    }
+
+    ocrLastRoiPctRef.current = selInFrame ? roiPct : { x: 10, y: 12, width: 80, height: 18 };
+
+    const minSide = Math.min(sw, sh);
+    const maxSide = Math.max(sw, sh);
+    let scale = 1;
+    if (minSide < 64) {
+      scale = Math.min(2.5, 96 / Math.max(1, minSide));
+    } else if (maxSide > 1920) {
+      scale = 1920 / maxSide;
+    }
+
+    const outW = Math.max(1, Math.round(sw * scale));
+    const outH = Math.max(1, Math.round(sh * scale));
+    const off = document.createElement('canvas');
+    off.width = outW;
+    off.height = outH;
+    const ctx = off.getContext('2d');
+    if (!ctx) throw new Error('Không tạo được canvas cắt ảnh OCR.');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+
+    const isLargeFull = !selInFrame && maxSide > 1280;
+    return isLargeFull ? off.toDataURL('image/jpeg', 0.94) : off.toDataURL('image/png');
+  };
+
+  const runOcrExtract = async (selInFrame: { x: number; y: number; w: number; h: number } | null) => {
+    let dataUrl = '';
+    try {
+      dataUrl = cropVideoForOcr(selInFrame);
+    } catch (err) {
+      setOcrMessage({ mode: 'error', text: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+
+    setOcrCropPreview(dataUrl);
+    setOcrHasResult(true);
+    setOcrBusy(true);
+    const engLabel =
+      ocrSettings.engine === 'vision'
+        ? `Vision AI${ocrSettings.visionModel ? ` (${ocrSettings.visionModel})` : ''}`
+        : `PP-OCRv6 ${ocrSettings.rapidocrModelSize}`;
+    setOcrMessage({
+      mode: 'loading',
+      text: `${ocrSettings.autoTranslate ? 'Đang nhận diện & dịch' : 'Đang nhận diện'} bằng ${engLabel}…`,
+    });
+
+    try {
+      const res = await api.extractOcr({
+        imageBase64: dataUrl,
+        engine: ocrSettings.engine,
+        modelSize: ocrSettings.rapidocrModelSize,
+        autoTranslate: ocrSettings.autoTranslate,
+        targetLang: ocrSettings.targetLang,
+        sourceLang: ocrSettings.sourceLang,
+        visionProvider: ocrSettings.visionProvider,
+        visionModel: ocrSettings.visionModel,
+      });
+      setOcrOriginalText(res.text || '');
+      setOcrTranslatedText(res.translated || '');
+
+      if (res.engine === 'rapidocr' && res.modelSize) {
+        setOcrStatus((prev) => {
+          if (!prev) return prev;
+          const sz = res.modelSize as 'tiny' | 'small' | 'medium';
+          if (prev.loadedSizes.includes(sz)) return prev;
+          return { ...prev, loadedSizes: [...prev.loadedSizes, sz] };
+        });
+      }
+
+      const ms = Number(res.elapsedMs || 0);
+      const timeStr = ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+      setOcrResultMeta(`${res.model || res.engine} · ${timeStr}`);
+
+      if (!res.text?.trim()) {
+        setOcrMessage({ mode: 'info', text: 'Không phát hiện chữ trong vùng đã chọn.' });
+      } else if (res.translateError) {
+        setOcrMessage({ mode: 'error', text: `Đã lấy text nhưng lỗi dịch: ${res.translateError}` });
+      } else {
+        setOcrMessage({ mode: 'ok', text: `Hoàn tất trong ${timeStr}.` });
+      }
+    } catch (err) {
+      setOcrMessage({
+        mode: 'error',
+        text: `Lỗi OCR: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const handleOcrPreload = async (size: 'tiny' | 'small' | 'medium') => {
+    setOcrBusy(true);
+    setOcrMessage({ mode: 'loading', text: `Đang tải trước model PP-OCRv6 (${size})…` });
+    try {
+      const res = await api.preloadOcr(size);
+      setOcrStatus((prev) => (prev ? { ...prev, loadedSizes: res.loadedSizes } : prev));
+      const ms = Number(res.elapsedMs || 0);
+      setOcrMessage({
+        mode: 'ok',
+        text: `Đã nạp sẵn PP-OCRv6 ${size} (${ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`}).`,
+      });
+    } catch (err) {
+      setOcrMessage({
+        mode: 'error',
+        text: `Lỗi tải model: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const handleOcrManualTranslate = async () => {
+    const text = ocrOriginalText.trim();
+    if (!text) {
+      setOcrMessage({ mode: 'error', text: 'Chưa có text gốc để dịch.' });
+      return;
+    }
+    setOcrBusy(true);
+    setOcrMessage({ mode: 'loading', text: 'Đang dịch văn bản OCR…' });
+    try {
+      const res = await api.translateOcr({
+        text,
+        targetLang: ocrSettings.targetLang,
+        sourceLang: ocrSettings.sourceLang,
+        visionProvider: ocrSettings.visionProvider,
+        visionModel: ocrSettings.visionModel,
+      });
+      setOcrTranslatedText(res.translated || '');
+      setOcrMessage({ mode: 'ok', text: `Đã dịch (${res.elapsedMs || 0}ms).` });
+    } catch (err) {
+      setOcrMessage({
+        mode: 'error',
+        text: `Lỗi dịch: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const handleOcrCopy = async (text: string, label: string) => {
+    if (!text) {
+      setOcrMessage({ mode: 'info', text: `Không có ${label} để copy.` });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setOcrMessage({ mode: 'ok', text: `Đã copy ${label}.` });
+    } catch {
+      setOcrMessage({ mode: 'error', text: 'Không thể copy tự động trên trình duyệt.' });
+    }
+  };
+
+  const handleOcrInsert = (withBlur: boolean) => {
+    const text = (ocrTranslatedText.trim() || ocrOriginalText.trim());
+    if (!text) {
+      setOcrMessage({ mode: 'error', text: 'Chưa có văn bản để chèn vào video.' });
+      return;
+    }
+    setOcrDrawMode(false);
+    onInsertOcrOverlays?.(text, ocrLastRoiPctRef.current, withBlur);
+    setOcrMessage({
+      mode: 'ok',
+      text: withBlur ? 'Đã chèn vùng che mờ + lớp chữ.' : 'Đã chèn lớp chữ lên video.',
+    });
+  };
 
   const activeOverlays = useMemo(() => {
     return [...overlays]
@@ -801,7 +1151,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             type="button"
             className={`canvas-tool-btn${tool === 'select' ? ' toolbar-active' : ''}`}
             title="Chọn phần tử"
-            onClick={() => setTool('select')}
+            onClick={() => {
+              setTool('select');
+              setOcrDrawMode(false);
+              setOcrSelRect(null);
+            }}
           >
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
               arrow_selector_tool
@@ -812,7 +1166,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             type="button"
             className={`canvas-tool-btn${tool === 'hand' ? ' toolbar-active' : ''}`}
             title="Kéo di chuyển khung nhìn"
-            onClick={() => setTool('hand')}
+            onClick={() => {
+              setTool('hand');
+              setOcrDrawMode(false);
+              setOcrSelRect(null);
+            }}
           >
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
               pan_tool
@@ -824,7 +1182,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             className="canvas-tool-btn"
             title="Thêm lớp chữ"
             disabled={!videoPath}
-            onClick={() => (onAddOverlay ? onAddOverlay('text') : onAddSegmentAtCurrent())}
+            onClick={() => {
+              setOcrDrawMode(false);
+              if (onAddOverlay) onAddOverlay('text');
+              else onAddSegmentAtCurrent();
+            }}
           >
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
               title
@@ -947,10 +1309,37 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             className="canvas-tool-btn"
             title="Thêm ảnh lên video"
             disabled={!videoPath}
-            onClick={() => onAddImageOverlay?.()}
+            onClick={() => {
+              setOcrDrawMode(false);
+              onAddImageOverlay?.();
+            }}
           >
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
               perm_media
+            </span>
+          </button>
+
+          <button
+            id="toolbar-ocr"
+            type="button"
+            className={`canvas-tool-btn${ocrPanelOpen ? ' toolbar-active' : ''}`}
+            title="Quét chữ trên video (OCR)"
+            disabled={!videoPath}
+            onClick={() => {
+              const nextOpen = !ocrPanelOpen;
+              setBlurMenuOpen(false);
+              setOcrPanelOpen(nextOpen);
+              if (nextOpen && videoPath) {
+                setTool('select');
+                setOcrDrawMode(true);
+              } else {
+                setOcrDrawMode(false);
+                setOcrSelRect(null);
+              }
+            }}
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+              document_scanner
             </span>
           </button>
         </div>
@@ -1409,8 +1798,154 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   Video mẫu
                 </div>
               )}
+
+              {/* Interactive ROI drag overlay for OCR */}
+              {ocrDrawMode && (
+                <div
+                  id="ocr-region-overlay"
+                  onMouseDown={(e) => {
+                    if (e.button !== 0 || ocrBusy) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const sx = e.clientX - rect.left;
+                    const sy = e.clientY - rect.top;
+                    ocrDragStartRef.current = { x: sx, y: sy };
+                    setOcrSelRect({ x: sx, y: sy, w: 0, h: 0 });
+                  }}
+                  onMouseMove={(e) => {
+                    const start = ocrDragStartRef.current;
+                    if (!start) return;
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const cx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                    const cy = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                    setOcrSelRect({
+                      x: Math.min(start.x, cx),
+                      y: Math.min(start.y, cy),
+                      w: Math.abs(cx - start.x),
+                      h: Math.abs(cy - start.y),
+                    });
+                  }}
+                  onMouseUp={(e) => {
+                    const start = ocrDragStartRef.current;
+                    if (!start) return;
+                    e.stopPropagation();
+                    ocrDragStartRef.current = null;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const cx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                    const cy = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                    const sel = {
+                      x: Math.min(start.x, cx),
+                      y: Math.min(start.y, cy),
+                      w: Math.abs(cx - start.x),
+                      h: Math.abs(cy - start.y),
+                    };
+                    setOcrSelRect(null);
+                    if (sel.w < 10 || sel.h < 10) return;
+                    setOcrDrawMode(false);
+                    runOcrExtract(sel);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 40,
+                    cursor: 'crosshair',
+                    userSelect: 'none',
+                    background: 'rgba(0, 0, 0, 0.14)',
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      background: 'rgba(12, 12, 12, 0.9)',
+                      border: '1px solid rgba(226, 180, 81, 0.45)',
+                      color: '#f3d78a',
+                      fontSize: 11,
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
+                    }}
+                  >
+                    Kéo chuột khoanh vùng title / note cần quét · Esc để hủy
+                  </div>
+                  {ocrSelRect && ocrSelRect.w > 1 && ocrSelRect.h > 1 && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: ocrSelRect.x,
+                        top: ocrSelRect.y,
+                        width: ocrSelRect.w,
+                        height: ocrSelRect.h,
+                        border: '1.5px dashed #e2b451',
+                        background: 'rgba(226, 180, 81, 0.15)',
+                        boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.45)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           </div>
+        )}
+
+        {/* OCR Tool Popover */}
+        {ocrPanelOpen && (
+          <OcrToolPanel
+            settings={ocrSettings}
+            status={ocrStatus}
+            drawMode={ocrDrawMode}
+            busy={ocrBusy}
+            hasVideo={Boolean(videoPath)}
+            cropPreviewUrl={ocrCropPreview}
+            resultMeta={ocrResultMeta}
+            originalText={ocrOriginalText}
+            translatedText={ocrTranslatedText}
+            hasResult={ocrHasResult}
+            message={ocrMessage}
+            onClose={() => {
+              setOcrDrawMode(false);
+              setOcrSelRect(null);
+              setOcrPanelOpen(false);
+            }}
+            onToggleDrawMode={() => {
+              if (!videoPath) {
+                setOcrMessage({ mode: 'error', text: 'Hãy mở video trước khi kéo chọn vùng.' });
+                return;
+              }
+              setOcrDrawMode((v) => {
+                const next = !v;
+                if (next) {
+                  setTool('select');
+                  setOcrMessage({
+                    mode: 'info',
+                    text: 'Kéo chuột trên khung video để khoanh vùng cần quét.',
+                  });
+                }
+                return next;
+              });
+            }}
+            onScanFullFrame={() => {
+              setOcrDrawMode(false);
+              setOcrSelRect(null);
+              runOcrExtract(null);
+            }}
+            onUpdateSettings={handleUpdateOcrSettings}
+            onPreloadModel={handleOcrPreload}
+            onOriginalTextChange={setOcrOriginalText}
+            onTranslatedTextChange={setOcrTranslatedText}
+            onManualTranslate={handleOcrManualTranslate}
+            onCopy={handleOcrCopy}
+            onInsertText={() => handleOcrInsert(false)}
+            onInsertBlurAndText={() => handleOcrInsert(true)}
+          />
         )}
 
         {/* Batch video switching indicator */}

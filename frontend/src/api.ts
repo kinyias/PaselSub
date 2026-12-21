@@ -4,6 +4,13 @@ import type {
   BatchVideoStatus,
   DiarizationStatus,
   MediaInfo,
+  OcrEngine,
+  OcrExtractResponse,
+  OcrModelSize,
+  OcrSettings,
+  OcrStatus,
+  OcrTranslateResponse,
+  OcrVisionProvider,
   Segment,
   SpeakerProfile,
   TempStorageInfo,
@@ -333,4 +340,34 @@ export const api = {
       '/api/transcript/batch/relink',
       { oldPath, newPath },
     ),
+
+  // OCR (RapidOCR PP-OCRv6 & Vision AI)
+  getOcrStatus: () => reqJson<OcrStatus>('/api/ocr/status'),
+  updateOcrSettings: (patch: Partial<OcrSettings>) =>
+    postJson<{ status: string; settings: OcrSettings }>('/api/ocr/settings', patch),
+  preloadOcr: (modelSize: OcrModelSize) =>
+    postJson<{
+      status: string;
+      modelSize: OcrModelSize;
+      ocrVersion: string;
+      elapsedMs: number;
+      loadedSizes: OcrModelSize[];
+    }>('/api/ocr/preload', { modelSize }),
+  extractOcr: (payload: {
+    imageBase64: string;
+    engine?: OcrEngine;
+    modelSize?: OcrModelSize;
+    autoTranslate?: boolean;
+    targetLang?: string;
+    sourceLang?: string;
+    visionProvider?: OcrVisionProvider;
+    visionModel?: string;
+  }) => postJson<OcrExtractResponse>('/api/ocr/extract', payload),
+  translateOcr: (payload: {
+    text: string;
+    targetLang?: string;
+    sourceLang?: string;
+    visionProvider?: OcrVisionProvider;
+    visionModel?: string;
+  }) => postJson<OcrTranslateResponse>('/api/ocr/translate', payload),
 };
