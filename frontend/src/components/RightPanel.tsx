@@ -21,6 +21,8 @@ import { FontPickerModal } from './FontPickerModal';
 import { OcrResultPanel } from './OcrResultPanel';
 import { OverlayInspector } from './OverlayInspector';
 import { SpeakerCastPanel } from './SpeakerCastPanel';
+import { SubtitleQcModal } from './SubtitleQcModal';
+import { analyzeSegmentsQc } from '../subtitleQc';
 
 interface RightPanelProps {
   segments: Segment[];
@@ -146,6 +148,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [showPresetForm, setShowPresetForm] = useState(false);
+  const [qcOpen, setQcOpen] = useState(false);
   const [tab, setTab] = useState<'subs' | 'speakers' | 'props' | 'ocr'>('subs');
   const [speakerFilter, setSpeakerFilter] = useState<string>('all');
   const [propSubTab, setPropSubTab] = useState<'style' | 'transform' | 'video'>('style');
@@ -285,6 +288,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     speakers.forEach((s) => map.set(s.id, s));
     return map;
   }, [speakers]);
+
+  const qcReport = useMemo(() => analyzeSegmentsQc(segments), [segments]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -469,6 +474,47 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 Danh sách phụ đề
               </span>
               <div className="flex items-center gap-2">
+                {segments.length > 0 && (
+                  <button
+                    id="open-subtitle-qc-btn"
+                    type="button"
+                    onClick={() => setQcOpen(true)}
+                    title="Kiểm tra lỗi phụ đề (QC) & Tự động sửa"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      height: 20,
+                      padding: '0 6px',
+                      borderRadius: 5,
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      fontFamily: 'var(--mono)',
+                      cursor: 'pointer',
+                      border: `1px solid ${
+                        qcReport.errorCount > 0
+                          ? 'rgba(229,72,77,0.45)'
+                          : qcReport.warningCount > 0
+                            ? 'rgba(200,155,70,0.45)'
+                            : 'rgba(62,207,142,0.45)'
+                      }`,
+                      background:
+                        qcReport.errorCount > 0
+                          ? 'rgba(229,72,77,0.14)'
+                          : qcReport.warningCount > 0
+                            ? 'rgba(200,155,70,0.14)'
+                            : 'rgba(62,207,142,0.12)',
+                      color:
+                        qcReport.errorCount > 0
+                          ? 'var(--danger)'
+                          : qcReport.warningCount > 0
+                            ? 'var(--accent)'
+                            : 'var(--green)',
+                    }}
+                  >
+                    {qcReport.issues.length > 0 ? `QC ${qcReport.issues.length}` : 'QC ✓'}
+                  </button>
+                )}
                 <span
                   id="total-segments-badge-r"
                   style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--mut)' }}
@@ -2075,6 +2121,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         sampleText={selectedSeg?.dubbingText || selectedSeg?.subtitleText || selectedSeg?.translation || selectedSeg?.text}
         onSelect={(family) => updateStyle({ fontFamily: family })}
         onClose={() => setFontPickerOpen(false)}
+      />
+      <SubtitleQcModal
+        open={qcOpen}
+        segments={segments}
+        videoDuration={videoDuration}
+        onApplySegments={(next) => onBulkUpdateSegments(() => next)}
+        onJumpToSegment={(segId, t) => {
+          onSelect(segId);
+          onSeek(t);
+          setQcOpen(false);
+        }}
+        onClose={() => setQcOpen(false)}
       />
     </aside>
   );
