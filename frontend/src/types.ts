@@ -276,6 +276,63 @@ export interface TimingPlan {
   rateSuggestion?: { rate: number; candidates?: Array<Record<string, unknown>> };
 }
 
+export interface GlossaryEntry {
+  id?: string;
+  source: string;
+  target: string;
+  note?: string;
+  type?: 'person' | 'place' | 'term' | 'org';
+  gender?: SpeakerGender;
+}
+
+export interface LoreEntity {
+  id: string;
+  src: string;
+  tgt: string;
+  aliases?: string[];
+  type?: string;
+  gender?: string | null;
+  confidence?: number;
+  locked?: boolean;
+  evidence?: string[];
+}
+
+export interface LoreRelationship {
+  id: string;
+  speakerId: string;
+  listenerId: string;
+  fromScene?: number;
+  toScene?: number | null;
+  selfPronoun?: string | null;
+  addressTerm?: string | null;
+  relation?: string | null;
+  register?: string | null;
+  confidence?: number;
+  locked?: boolean;
+}
+
+export interface LoreBible {
+  version: number;
+  rev: number;
+  detected?: { sourceLang?: string; confidence?: number } | null;
+  entities: LoreEntity[];
+  relationships: LoreRelationship[];
+  sceneSummaries?: Record<string, string>;
+  decisions?: unknown[];
+}
+
+export interface CustomPromptEntry {
+  label: string;
+  content: string;
+}
+
+export interface BuiltinPromptPreset {
+  id: string;
+  label: string;
+  content: string;
+  enContent?: string;
+}
+
 export interface AppSettings {
   ffmpegPath?: string;
   projectsDir?: string;
@@ -302,6 +359,8 @@ export interface AppSettings {
   translatePromptPreset?: string;
   translateParallelJobs?: number;
   translatePolishPass?: boolean;
+  translatePrompts?: Record<string, CustomPromptEntry>;
+  globalGlossary?: GlossaryEntry[];
   customApiEndpoint?: string;
   customApiKey?: string;
   customModel?: string;

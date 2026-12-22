@@ -2,8 +2,12 @@ import type {
   AppSettings,
   BatchSession,
   BatchVideoStatus,
+  BuiltinPromptPreset,
   ColorPresetItem,
+  CustomPromptEntry,
   DiarizationStatus,
+  GlossaryEntry,
+  LoreBible,
   MediaInfo,
   OcrEngine,
   OcrExtractResponse,
@@ -193,6 +197,10 @@ export const api = {
   cancelDiarization: (opId: string) => postJson('/api/diarization/cancel', { opId }),
 
   // Translation
+  getTranslatePresets: () =>
+    reqJson<{ presets: BuiltinPromptPreset[]; customPrompts: Record<string, CustomPromptEntry> }>(
+      '/api/transcript/translate-presets',
+    ),
   translateSegments: (payload: {
     segments: Segment[];
     targetLang: string;
@@ -201,6 +209,8 @@ export const api = {
     model: string;
     provider: string;
     parallelJobs: number;
+    glossary?: GlossaryEntry[];
+    bible?: LoreBible | null;
     speakers?: SpeakerProfile[];
     videoPath?: string;
     opId: string;
@@ -212,7 +222,7 @@ export const api = {
       dubbing?: Record<string, string>;
       suspects?: unknown[];
       detectedSourceLang?: string;
-      bible?: unknown;
+      bible?: LoreBible | null;
     }>('/api/transcript/translate-segments', payload),
   cancelTranslate: (opId: string) => postJson('/api/transcript/cancel-translate', { opId }),
   fetchTranslateModels: (opts: { provider?: string; endpoint?: string; apiKey?: string }) =>

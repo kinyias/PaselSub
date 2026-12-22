@@ -182,12 +182,15 @@ export function uid(prefix = 'id'): string {
 export const TRANSLATE_PRESETS = [
   { value: 'default', label: 'Mặc định' },
   { value: 'ai_tong_hop_thong_minh', label: 'AI Tổng hợp thông minh' },
-  { value: 'co_trang', label: 'Cổ trang / Kiếm hiệp' },
-  { value: 'hien_dai', label: 'Hiện đại / Đời thường' },
-  { value: 'anime', label: 'Anime / Hoạt hình' },
-  { value: 'review', label: 'Review phim' },
-  { value: 'drama', label: 'Drama / Kịch tính' },
-  { value: 'tiktok', label: 'Ngắn gọn (Short/TikTok)' },
+  { value: 'ke_truyen', label: 'Kể chuyện / Tóm tắt phim' },
+  { value: 'review_phim_co_trang', label: 'Cổ trang / Cung đấu' },
+  { value: 'review_phim_kiem_hiep', label: 'Kiếm hiệp / Tiên hiệp' },
+  { value: 'review_phim_xuyen_khong', label: 'Xuyên không' },
+  { value: 'review_phim_hien_dai', label: 'Hiện đại / Đời thường' },
+  { value: 'review_phim_kinh_di', label: 'Kinh dị / Linh dị' },
+  { value: 'review_anime_nhat_ban', label: 'Anime Nhật Bản' },
+  { value: 'review_phim_han_quoc', label: 'Phim Hàn Quốc' },
+  { value: 'review_phim_au_my_chuan', label: 'Phim Âu Mỹ' },
 ];
 
 export const SOURCE_LANGS = [

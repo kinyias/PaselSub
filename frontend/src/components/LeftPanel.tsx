@@ -35,6 +35,9 @@ interface LeftPanelProps {
   onAnalyzeSpeakers?: (mode: 'gender' | 'diarize') => void;
   onTranscribe: () => void;
   onTranslate: () => void;
+  onOpenGlossary?: (tab?: 'glossary' | 'bible' | 'prompts') => void;
+  glossaryCount?: number;
+  bibleCount?: number;
   onFetchModels: (provider: string, endpoint?: string, apiKey?: string) => void;
   onGenerateTtsAll: () => void;
   onComputeTiming: () => void;
@@ -130,6 +133,9 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   onAnalyzeSpeakers,
   onTranscribe,
   onTranslate,
+  onOpenGlossary,
+  glossaryCount = 0,
+  bibleCount = 0,
   onFetchModels,
   onGenerateTtsAll,
   onComputeTiming,
@@ -538,12 +544,47 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   value={String(settings.translatePromptPreset || 'default')}
                   onChange={(e) => onUpdateSetting({ translatePromptPreset: e.target.value })}
                 >
-                  {TRANSLATE_PRESETS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
+                  <optgroup label="Mặc định">
+                    {TRANSLATE_PRESETS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {settings.translatePrompts && Object.keys(settings.translatePrompts).length > 0 && (
+                    <optgroup label="Tùy chỉnh">
+                      {Object.entries(settings.translatePrompts).map(([key, entry]) => (
+                        <option key={key} value={key}>
+                          {entry.label || key}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+                {onOpenGlossary && (
+                  <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                    <button
+                      type="button"
+                      className="btn--secondary"
+                      style={{ height: 28, fontSize: 10.5, padding: '0 6px' }}
+                      onClick={() => onOpenGlossary('glossary')}
+                      title="Quản lý Từ điển thuật ngữ & Lore Bible xưng hô"
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 13 }}>menu_book</span>
+                      Từ điển{(glossaryCount + bibleCount) > 0 ? ` (${glossaryCount + bibleCount})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn--secondary"
+                      style={{ height: 28, fontSize: 10.5, padding: '0 6px' }}
+                      onClick={() => onOpenGlossary('prompts')}
+                      title="Tạo hoặc chỉnh sửa Custom Prompt dịch thuật"
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 13 }}>edit_note</span>
+                      Prompt
+                    </button>
+                  </div>
+                )}
               </div>
             </CollapsibleCard>
 

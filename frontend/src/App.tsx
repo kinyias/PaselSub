@@ -14,6 +14,7 @@ import {
 import { BatchQueueModal } from './components/BatchQueueModal';
 import { ExportModal } from './components/ExportModal';
 import { GenerateView } from './components/GenerateView';
+import { GlossaryBibleModal, type GlossaryModalTab } from './components/GlossaryBibleModal';
 import { LeftPanel } from './components/LeftPanel';
 import { LogDrawer } from './components/LogDrawer';
 import { PreviewCanvas } from './components/PreviewCanvas';
@@ -36,9 +37,12 @@ import type {
   BatchSession,
   BatchVideoStatus,
   BlurStyle,
+  BuiltinPromptPreset,
   ColorPresetItem,
   DiarizationStatus,
+  GlossaryEntry,
   LogEntry,
+  LoreBible,
   MediaInfo,
   OverlayItem,
   Segment,
@@ -143,6 +147,11 @@ export default function App() {
   const [colorPresets, setColorPresets] = useState<ColorPresetItem[]>([]);
   const [videoTransform, setVideoTransform] = useState<VideoTransformConfig>(DEFAULT_VIDEO_TRANSFORM);
   const [videoBackground, setVideoBackground] = useState<VideoBackgroundConfig>(DEFAULT_VIDEO_BACKGROUND);
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [loreBible, setLoreBible] = useState<LoreBible | null>(null);
+  const [builtinPresets, setBuiltinPresets] = useState<BuiltinPromptPreset[]>([]);
+  const [glossaryModalOpen, setGlossaryModalOpen] = useState(false);
+  const [glossaryModalTab, setGlossaryModalTab] = useState<GlossaryModalTab>('glossary');
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [playToggleSeq, setPlayToggleSeq] = useState(0);
@@ -1123,6 +1132,8 @@ export default function App() {
           } else {
             setVideoBackground(DEFAULT_VIDEO_BACKGROUND);
           }
+          setGlossary(Array.isArray(pd.glossary) ? (pd.glossary as GlossaryEntry[]) : []);
+          setLoreBible(pd.loreBible && typeof pd.loreBible === 'object' ? (pd.loreBible as LoreBible) : null);
           setSelectedOverlayId(null);
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
@@ -1132,6 +1143,8 @@ export default function App() {
           setOverlays([]);
           setVideoTransform(DEFAULT_VIDEO_TRANSFORM);
           setVideoBackground(DEFAULT_VIDEO_BACKGROUND);
+          setGlossary([]);
+          setLoreBible(null);
           setSelectedOverlayId(null);
           message.success('Đã nhập video thành công.');
         }
@@ -1167,6 +1180,8 @@ export default function App() {
         overlays,
         videoTransform,
         videoBackground,
+        glossary,
+        loreBible,
         voiceId,
         ttsSpeed,
         fitMode,
@@ -1240,6 +1255,8 @@ export default function App() {
           overlays,
           videoTransform,
           videoBackground,
+          glossary,
+          loreBible,
           voiceId,
           ttsSpeed,
           fitMode,
@@ -1252,7 +1269,7 @@ export default function App() {
         });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [videoPath, segments, speakers, overlays, videoTransform, videoBackground, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+  }, [videoPath, segments, speakers, overlays, videoTransform, videoBackground, glossary, loreBible, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
   const refreshDiarizationStatus = useCallback(async () => {
     try {
@@ -1268,6 +1285,12 @@ export default function App() {
     api
       .getColorPresets()
       .then((res) => setColorPresets(res.presets || []))
+      .catch(() => {});
+    api
+      .getTranslatePresets()
+      .then((res) => {
+        setBuiltinPresets(res.presets || []);
+      })
       .catch(() => {});
   }, [refreshDiarizationStatus]);
 
@@ -2469,10 +2492,15 @@ export default function App() {
         model,
         provider,
         parallelJobs: Number(settings.translateParallelJobs || 6),
+        glossary,
+        bible: loreBible,
         speakers,
         videoPath,
         opId,
       });
+      if (res.bible && typeof res.bible === 'object') {
+        setLoreBible(res.bible as LoreBible);
+      }
       const translations = res.translations || [];
       const ids = res.ids || [];
       const dubbing = res.dubbing || {};
@@ -3972,6 +4000,12 @@ export default function App() {
               onAnalyzeSpeakers={handleAnalyzeSpeakers}
               onTranscribe={handleTranscribe}
               onTranslate={handleTranslate}
+              onOpenGlossary={(t = 'glossary') => {
+                setGlossaryModalTab(t);
+                setGlossaryModalOpen(true);
+              }}
+              glossaryCount={glossary.length + (settings.globalGlossary?.length || 0)}
+              bibleCount={loreBible?.entities?.length || 0}
               onFetchModels={handleFetchModels}
               onGenerateTtsAll={handleGenerateTtsAll}
               onComputeTiming={handleComputeTiming}
@@ -4398,6 +4432,27 @@ export default function App() {
       <ShortcutHelpModal
         open={shortcutHelpOpen}
         onClose={() => setShortcutHelpOpen(false)}
+      />
+
+      <GlossaryBibleModal
+        open={glossaryModalOpen}
+        initialTab={glossaryModalTab}
+        projectGlossary={glossary}
+        globalGlossary={settings.globalGlossary || []}
+        bible={loreBible}
+        builtinPresets={builtinPresets}
+        customPrompts={settings.translatePrompts || {}}
+        onChangeProjectGlossary={setGlossary}
+        onSaveGlobalGlossary={(next) => updateSetting({ globalGlossary: next })}
+        onChangeBible={setLoreBible}
+        onSaveCustomPrompts={(next, selectKey) => {
+          updateSetting(
+            selectKey
+              ? { translatePrompts: next, translatePromptPreset: selectKey }
+              : { translatePrompts: next },
+          );
+        }}
+        onClose={() => setGlossaryModalOpen(false)}
       />
 
       <LogDrawer

@@ -10,8 +10,51 @@ from pydantic import BaseModel, Field
 
 from core.action_runner import ActionCancelledError, ActionError, cancel_action, run_action
 from core.ws_manager import ws_manager
+from engine.translation.genre_prompts import GENRE_PROMPTS
 from service.project_store import get_translate_cache_file
 from service.setting import load_transcript_settings
+
+_PRESET_LABELS: Dict[str, str] = {
+    "default": "Mặc định",
+    "ai_tong_hop_thong_minh": "AI Tổng hợp thông minh",
+    "ke_truyen": "Kể chuyện / Tóm tắt phim",
+    "review_phim_co_trang": "Cổ trang / Cung đấu",
+    "review_phim_kiem_hiep": "Kiếm hiệp / Tiên hiệp",
+    "review_phim_xuyen_khong": "Xuyên không",
+    "review_phim_hien_dai": "Hiện đại / Đời thường",
+    "review_phim_kinh_di": "Kinh dị / Linh dị",
+    "review_anime_nhat_ban": "Anime Nhật Bản",
+    "review_phim_han_quoc": "Phim Hàn Quốc",
+    "review_phim_au_my_chuan": "Phim Âu Mỹ",
+}
+
+
+def merge_glossary_lists(
+    global_list: Optional[List[Any]],
+    project_list: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    """Merge global and project glossaries (project entries override matching source terms)."""
+    merged: Dict[str, Dict[str, Any]] = {}
+    for src_list in (global_list or [], project_list or []):
+        if not isinstance(src_list, list):
+            continue
+        for item in src_list:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("source") or "").strip()
+            target = str(item.get("target") or "").strip()
+            if not source or not target:
+                continue
+            key = source.lower()
+            entry: Dict[str, Any] = {"source": source, "target": target}
+            if item.get("note"):
+                entry["note"] = str(item["note"]).strip()
+            if item.get("type"):
+                entry["type"] = str(item["type"]).strip()
+            if item.get("gender"):
+                entry["gender"] = item["gender"]
+            merged[key] = entry
+    return list(merged.values())
 
 logger = logging.getLogger("router_translate")
 
@@ -57,6 +100,29 @@ class TranslateRequest(BaseModel):
         extra = "allow"
 
 
+@router.get("/translate-presets")
+async def api_get_translate_presets():
+    settings = load_transcript_settings()
+    builtins: List[Dict[str, Any]] = []
+    for key, val in GENRE_PROMPTS.items():
+        vi_text = val if isinstance(val, str) else (val.get("vi") or "")
+        en_text = "" if isinstance(val, str) else (val.get("en") or "")
+        builtins.append(
+            {
+                "id": key,
+                "label": _PRESET_LABELS.get(key, key),
+                "content": vi_text,
+                "enContent": en_text,
+            }
+        )
+    raw_custom = settings.get("translatePrompts")
+    custom_prompts = raw_custom if isinstance(raw_custom, dict) else {}
+    return {
+        "presets": builtins,
+        "customPrompts": custom_prompts,
+    }
+
+
 @router.get("/translate-parallel-jobs")
 async def api_get_translate_parallel_jobs():
     return {"parallelJobs": get_translate_parallel_jobs()}
@@ -89,6 +155,7 @@ async def api_translate_segments(req_payload: Union[TranslateRequest, Dict[str, 
         except (ValueError, TypeError):
             parallel_jobs = get_translate_parallel_jobs()
 
+    merged_glossary = merge_glossary_lists(settings.get("globalGlossary"), req.get("glossary"))
     cache_file = get_translate_cache_file(video_path) if video_path else None
     data: Dict[str, Any] = {
         "segments": req.get("segments"),
@@ -99,7 +166,7 @@ async def api_translate_segments(req_payload: Union[TranslateRequest, Dict[str, 
         "model": req.get("model"),
         "provider": req.get("provider"),
         "parallelJobs": parallel_jobs,
-        "glossary": req.get("glossary"),
+        "glossary": merged_glossary,
         "bible": req.get("bible"),
         "speakers": req.get("speakers"),
         "videoPath": video_path,

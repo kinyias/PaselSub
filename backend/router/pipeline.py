@@ -314,7 +314,11 @@ async def api_run_dubbing_pipeline(req_payload: Union[PipelineRequest, Dict[str,
             "model": model,
             "provider": provider,
             "parallelJobs": parallel_jobs,
-            "glossary": req.get("glossary") or [],
+            "glossary": (
+                list(settings.get("globalGlossary") or []) + list(req.get("glossary") or [])
+                if isinstance(settings.get("globalGlossary"), list)
+                else (req.get("glossary") or [])
+            ),
             "bible": req.get("bible"),
             "speakers": speakers,
             "videoPath": norm_video_path,
