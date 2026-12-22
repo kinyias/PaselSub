@@ -18,7 +18,11 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))          # PaselSub/backend
-PASELSUB_DIR = os.path.dirname(BASE_DIR)                       # PaselSub
+PASELSUB_DIR = (
+    getattr(sys, "_MEIPASS", BASE_DIR)
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(BASE_DIR)
+)                                                              # PaselSub
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -129,20 +133,43 @@ async def get_branding():
 
 @app.get("/api/accel/status")
 async def get_accel_status():
-    gpu_present = False
-    try:
-        import torch
+    from service.vieneu_worker_manager import get_status
 
-        gpu_present = torch.cuda.is_available()
-    except Exception:
-        pass
+    st = get_status()
     return {
-        "gpuPresent": gpu_present,
-        "enabled": gpu_present,
-        "installed": gpu_present,
-        "installing": False,
-        "status": "ready" if gpu_present else "cpu",
+        "gpuPresent": bool(st.get("gpuPresent")),
+        "gpuName": st.get("gpuName"),
+        "enabled": bool(st.get("cudaAvailable")),
+        "installed": bool(st.get("installed")),
+        "installing": bool(st.get("installing")),
+        "status": st.get("status"),
     }
+
+
+@app.get("/api/vieneu/status")
+async def get_vieneu_status():
+    from service.vieneu_worker_manager import get_status
+
+    return get_status()
+
+
+@app.post("/api/vieneu/install")
+async def install_vieneu(request: Request):
+    from service.vieneu_worker_manager import start_install
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    mode = str((body or {}).get("mode") or "auto").lower().strip()
+    return start_install(mode=mode)
+
+
+@app.post("/api/vieneu/uninstall")
+async def uninstall_vieneu():
+    from service.vieneu_worker_manager import start_uninstall
+
+    return start_uninstall()
 
 
 USER_VOICES_FILE = os.path.join(BASE_DIR, "user_voices.json")

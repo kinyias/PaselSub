@@ -38,6 +38,27 @@ declare global {
   }
 }
 
+export interface VieneuWorkerStatus {
+  installed: boolean;
+  venvInstalled: boolean;
+  systemInstalled: boolean;
+  installing: boolean;
+  uninstalling: boolean;
+  status: 'not_installed' | 'installing' | 'uninstalling' | 'ready' | 'error' | 'unknown';
+  mode: 'cuda' | 'cpu' | 'system' | null;
+  venvPath: string;
+  pythonPath: string;
+  sizeBytes: number;
+  torchVersion: string | null;
+  vieneuVersion: string | null;
+  cudaAvailable: boolean;
+  gpuPresent: boolean;
+  gpuName: string | null;
+  installerTool: string | null;
+  error: string | null;
+  progressLog: string[];
+}
+
 export const isPyWebView = (): boolean => Boolean(window.pywebview);
 
 export function apiBase(): string {
@@ -109,6 +130,10 @@ export const api = {
       '/api/transcript/settings/clear-temp',
       {},
     ),
+  getVieneuStatus: () => reqJson<VieneuWorkerStatus>('/api/vieneu/status'),
+  installVieneu: (mode: 'auto' | 'cuda' | 'cpu') =>
+    postJson<VieneuWorkerStatus>('/api/vieneu/install', { mode }),
+  uninstallVieneu: () => postJson<VieneuWorkerStatus>('/api/vieneu/uninstall', {}),
 
   // Native dialogs (work in PyWebView & desktop local server)
   openVideoDialog: (multiple = false) =>

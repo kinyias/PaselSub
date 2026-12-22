@@ -31,6 +31,9 @@ Thumbs.db
 # Build / PyInstaller
 build/
 dist/
+installer/
+tools/*.exe
+tools/ffmpeg/
 *.spec
 *.exe
 
