@@ -9,6 +9,7 @@ import type {
   VocalSeparationState,
   VocalSeparationStatus,
   VoiceItem,
+  WhisperStatus,
 } from '../types';
 import { baseName, ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
 import { BatchSplitButton } from './BatchSplitButton';
@@ -20,6 +21,7 @@ interface LeftPanelProps {
   speakers?: SpeakerProfile[];
   voices?: VoiceItem[];
   diarizationStatus?: DiarizationStatus | null;
+  whisperStatus?: WhisperStatus | null;
   selectedVoice: VoiceItem | null;
   voiceId: string;
   ttsSpeed: number;
@@ -136,6 +138,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   speakers = [],
   voices = [],
   diarizationStatus = null,
+  whisperStatus = null,
   selectedVoice,
   voiceId,
   ttsSpeed,
@@ -273,7 +276,18 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                   <option value="capcut">CapCut ASR (Trung / Anh)</option>
                   <option value="bcut">BCut Bilibili (Trung / Anh)</option>
                   <option value="groq">Groq Whisper (đa ngôn ngữ)</option>
+                  <option value="whisper_turbo">Whisper Turbo Offline (Local)</option>
                 </select>
+                {settings.transcribeEngine === 'whisper_turbo' && whisperStatus && !whisperStatus.ready && (
+                  <button
+                    type="button"
+                    className="diar-link-btn"
+                    style={{ marginTop: 4 }}
+                    onClick={onOpenSettings}
+                  >
+                    Chưa tải model Whisper Turbo — mở Cài đặt để tải (~1 GB)
+                  </button>
+                )}
               </div>
 
               <div className="diar-inline-block">

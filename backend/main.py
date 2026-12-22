@@ -43,6 +43,7 @@ from router.transcript import router as dialog_ws_router
 from router.translate_segments import router as translate_router
 from router.tts_engines import router as tts_router
 from router.vocal_separation import router as vocal_sep_router
+from router.whisper import router as whisper_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("main")
@@ -100,6 +101,7 @@ app.include_router(project_router)
 app.include_router(batch_router)
 app.include_router(diarization_router)
 app.include_router(vocal_sep_router)
+app.include_router(whisper_router)
 app.include_router(ocr_router)
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-_VALID_ENGINES = ("bcut", "capcut", "capcut_intl", "groq")
+_VALID_ENGINES = ("bcut", "capcut", "capcut_intl", "groq", "whisper_turbo")
 
 
 def _supports_bcut_capcut(source_lang: str | None) -> bool:

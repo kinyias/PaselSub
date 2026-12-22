@@ -57,6 +57,7 @@ import type {
   VocalSeparationState,
   VocalSeparationStatus,
   VoiceItem,
+  WhisperStatus,
   WsEvent,
 } from './types';
 import { useBackendWs } from './useBackendWs';
@@ -154,6 +155,12 @@ export default function App() {
   });
   const [vocalSepProgress, setVocalSepProgress] = useState<{ pct: number; message: string } | null>(null);
   const vocalSepOpIdRef = useRef<string>('');
+  const [whisperStatus, setWhisperStatus] = useState<WhisperStatus | null>(null);
+  const [whisperDownload, setWhisperDownload] = useState<{
+    active: boolean;
+    pct: number;
+    message: string;
+  } | null>(null);
   const [bgm, setBgm] = useState<BgmConfig>({ path: null, volume: 0.25, loop: true });
   const [autoDucking, setAutoDucking] = useState<AutoDuckingConfig>({ enabled: false, strength: 'medium' });
   const [overlays, setOverlays] = useState<OverlayItem[]>([]);
@@ -407,6 +414,21 @@ export default function App() {
             setVocalSepProgress({
               pct: Number.isFinite(pct) ? pct : 0,
               message: String(evt.message || 'Đang tách giọng gốc...'),
+            });
+          }
+          return;
+        }
+        if (evt.op === 'whisper_download') {
+          const st = String(evt.stage || '');
+          const pct = Number(evt.pct ?? evt.percent ?? 0);
+          if (st === 'done') {
+            setWhisperDownload(null);
+            api.getWhisperStatus().then(setWhisperStatus).catch(() => {});
+          } else {
+            setWhisperDownload({
+              active: true,
+              pct: Number.isFinite(pct) ? pct : 0,
+              message: String(evt.message || 'Đang tải Whisper Turbo...'),
             });
           }
           return;
@@ -1369,9 +1391,19 @@ export default function App() {
     }
   }, []);
 
+  const refreshWhisperStatus = useCallback(async () => {
+    try {
+      const st = await api.getWhisperStatus();
+      setWhisperStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     refreshDiarizationStatus();
     refreshVocalSepStatus();
+    refreshWhisperStatus();
     api
       .getColorPresets()
       .then((res) => setColorPresets(res.presets || []))
@@ -3676,6 +3708,30 @@ export default function App() {
     }
   };
 
+  const handleDownloadWhisperModels = async () => {
+    const opId = uid('whisper_dl');
+    setWhisperDownload({ active: true, pct: 1, message: 'Đang kết nối...' });
+    try {
+      const res = await api.downloadWhisperModels(opId, false);
+      setWhisperStatus(res.status);
+      setWhisperDownload(null);
+      message.success('Đã tải xong Whisper Turbo Offline.');
+    } catch (err) {
+      setWhisperDownload(null);
+      message.error(err instanceof Error ? err.message : 'Tải Whisper Turbo thất bại');
+    }
+  };
+
+  const handleDeleteWhisperModels = async () => {
+    try {
+      const res = await api.deleteWhisperModels();
+      setWhisperStatus(res.status);
+      message.success('Đã xóa model Whisper Turbo.');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Xóa model thất bại');
+    }
+  };
+
   const handleRunVocalSep = async () => {
     if (!videoPath) return;
     const opId = uid('vsep');
@@ -4145,6 +4201,7 @@ export default function App() {
               speakers={speakers}
               voices={voices}
               diarizationStatus={diarizationStatus}
+              whisperStatus={whisperStatus}
               selectedVoice={selectedVoice}
               voiceId={voiceId}
               ttsSpeed={ttsSpeed}
@@ -4624,6 +4681,11 @@ export default function App() {
         onDownloadVocalSepModel={handleDownloadVocalSepModel}
         onDeleteVocalSepModel={handleDeleteVocalSepModel}
         onRefreshVocalSepStatus={refreshVocalSepStatus}
+        whisperStatus={whisperStatus}
+        whisperDownload={whisperDownload}
+        onDownloadWhisperModels={handleDownloadWhisperModels}
+        onDeleteWhisperModels={handleDeleteWhisperModels}
+        onRefreshWhisperStatus={refreshWhisperStatus}
         onPickGenderVoice={(gender) => {
           setVoicePickerTarget({
             kind: gender,

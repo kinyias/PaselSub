@@ -187,6 +187,34 @@ def transcribe_video(
                     send_log(f"[Transcribe] Groq STT failed: {exc}")
                     engine_errors.append(f"Groq: {exc}")
 
+        if not segments and "whisper_turbo" in engines and os.path.exists(denoised_path):
+            try:
+                from ..asr.whisper_local import WhisperLocalASR
+
+                emit_progress("asr", {"engine": "whisper_turbo"})
+                send_log("[Transcribe] Trying offline Whisper Turbo (sherpa-onnx)...")
+                segments = WhisperLocalASR(settings).transcribe(
+                    denoised_path,
+                    ffmpeg_path=ffmpeg_bin,
+                    source_lang=source_lang,
+                    on_status=lambda msg: send_log(f"  {msg}"),
+                    on_progress=lambda info: emit_progress(
+                        "asr",
+                        {
+                            "engine": "whisper_turbo",
+                            "done": info.get("done"),
+                            "total": info.get("total"),
+                        },
+                    ),
+                )
+                if not segments:
+                    engine_errors.append("Whisper Turbo: không phát hiện lời nói")
+                else:
+                    send_log(f"[Transcribe] Whisper Turbo success: {len(segments)} segments")
+            except Exception as exc:
+                send_log(f"[Transcribe] Whisper Turbo failed: {exc}")
+                engine_errors.append(f"Whisper Turbo: {exc}")
+
         if segments and len(segments) > 0:
             out_segments: list[dict[str, Any]] = [
                 {

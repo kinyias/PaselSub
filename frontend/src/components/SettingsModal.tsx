@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
 import { api } from '../api';
-import type { AppSettings, DiarizationStatus, TempStorageInfo, VocalSeparationStatus, VoiceItem } from '../types';
+import type {
+  AppSettings,
+  DiarizationStatus,
+  TempStorageInfo,
+  VocalSeparationStatus,
+  VoiceItem,
+  WhisperStatus,
+} from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -17,6 +24,11 @@ interface SettingsModalProps {
   onDownloadVocalSepModel?: () => void;
   onDeleteVocalSepModel?: () => void;
   onRefreshVocalSepStatus?: () => void;
+  whisperStatus?: WhisperStatus | null;
+  whisperDownload?: { active: boolean; pct: number; message: string } | null;
+  onDownloadWhisperModels?: () => void;
+  onDeleteWhisperModels?: () => void;
+  onRefreshWhisperStatus?: () => void;
   onPickGenderVoice?: (gender: 'male' | 'female') => void;
   onSaved: (next: AppSettings) => void;
   onClose: () => void;
@@ -62,6 +74,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDownloadVocalSepModel,
   onDeleteVocalSepModel,
   onRefreshVocalSepStatus,
+  whisperStatus = null,
+  whisperDownload = null,
+  onDownloadWhisperModels,
+  onDeleteWhisperModels,
+  onRefreshWhisperStatus,
   onPickGenderVoice,
   onSaved,
   onClose,
@@ -109,6 +126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     api.getTempInfo().then(setTempInfo).catch(() => setTempInfo(null));
     onRefreshDiarizationStatus?.();
     onRefreshVocalSepStatus?.();
+    onRefreshWhisperStatus?.();
   }, [open, settings]);
 
   if (!open) return null;
@@ -657,6 +675,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       style={{ height: 30, fontSize: 11.5 }}
                       disabled={Boolean(vocalSepDownload?.active)}
                       onClick={onDeleteVocalSepModel}
+                    >
+                      Xóa model
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="settings-diar-card" style={{ marginTop: 10 }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="settings-diar-title">Whisper Turbo Offline (Nhận dạng giọng nói Local)</div>
+                    <div className="settings-hint" style={{ marginTop: 2 }}>
+                      Chạy hoàn toàn offline qua sherpa-onnx (đa ngôn ngữ, không phụ thuộc API hay mạng).
+                    </div>
+                  </div>
+                  <span className={`settings-diar-status${whisperStatus?.ready ? ' is-ready' : ''}`}>
+                    {whisperStatus?.ready
+                      ? `Sẵn sàng (${formatBytes(whisperStatus.totalSizeBytes)})`
+                      : whisperStatus
+                        ? 'Chưa tải model'
+                        : 'Đang kiểm tra…'}
+                  </span>
+                </div>
+
+                {whisperStatus?.models && (
+                  <div className="settings-diar-models">
+                    {whisperStatus.models.map((m) => (
+                      <div key={m.id} className="settings-diar-model-row">
+                        <span
+                          className="material-symbols-rounded"
+                          style={{ fontSize: 15, color: m.downloaded ? 'var(--green)' : 'var(--faint)' }}
+                        >
+                          {m.downloaded ? 'check_circle' : 'radio_button_unchecked'}
+                        </span>
+                        <span className="flex-1 min-w-0 truncate">{m.label}</span>
+                        <span className="settings-diar-size">
+                          {formatBytes(m.downloaded ? m.sizeBytes : m.expectedSizeBytes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {whisperDownload?.active && (
+                  <div className="settings-diar-progress">
+                    <div className="settings-diar-progress-track">
+                      <div
+                        className="settings-diar-progress-fill"
+                        style={{ width: `${Math.min(100, Math.max(2, whisperDownload.pct))}%` }}
+                      />
+                    </div>
+                    <div className="settings-hint">
+                      {whisperDownload.message || `Đang tải… ${whisperDownload.pct.toFixed(0)}%`}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn--primary"
+                    style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
+                    disabled={Boolean(whisperDownload?.active) || Boolean(whisperStatus?.modelsReady)}
+                    onClick={onDownloadWhisperModels}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>download</span>
+                    {whisperStatus?.modelsReady
+                      ? 'Đã tải đủ model'
+                      : `Tải Whisper Turbo (~${formatBytes(whisperStatus?.expectedTotalBytes || 1_051_807_522)})`}
+                  </button>
+                  {whisperStatus && whisperStatus.totalSizeBytes > 0 && (
+                    <button
+                      type="button"
+                      className="btn-sec"
+                      style={{ height: 30, fontSize: 11.5 }}
+                      disabled={Boolean(whisperDownload?.active)}
+                      onClick={onDeleteWhisperModels}
                     >
                       Xóa model
                     </button>

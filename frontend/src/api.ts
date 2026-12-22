@@ -27,6 +27,7 @@ import type {
   VocalSeparationStatus,
   VoiceGenHistoryItem,
   VoiceItem,
+  WhisperStatus,
 } from './types';
 
 declare global {
@@ -220,6 +221,20 @@ export const api = {
       mode: 'mdx_onnx' | 'ffmpeg_fast';
     }>('/api/vocal-separation/separate', payload),
   cancelVocalSep: (opId: string) => postJson('/api/vocal-separation/cancel', { opId }),
+
+  // Offline Whisper Turbo ASR
+  getWhisperStatus: () => reqJson<WhisperStatus>('/api/whisper/status'),
+  downloadWhisperModels: (opId?: string, force = false) =>
+    postJson<{ success: boolean; opId: string; status: WhisperStatus }>(
+      '/api/whisper/download-models',
+      { opId, force },
+    ),
+  deleteWhisperModels: () =>
+    postJson<{ freedBytes: number; status: WhisperStatus }>(
+      '/api/whisper/delete-models',
+      {},
+    ),
+  cancelWhisperDownload: (opId: string) => postJson('/api/whisper/cancel', { opId }),
 
   // Translation
   getTranslatePresets: () =>

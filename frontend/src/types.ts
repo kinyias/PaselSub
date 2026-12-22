@@ -523,6 +523,26 @@ export interface AutoDuckingConfig {
   strength: 'light' | 'medium' | 'strong';
 }
 
+export interface WhisperModelInfo {
+  id: string;
+  label: string;
+  downloaded: boolean;
+  sizeBytes: number;
+  expectedSizeBytes: number;
+}
+
+export interface WhisperStatus {
+  ready: boolean;
+  runtimeReady: boolean;
+  modelsReady: boolean;
+  packages: Record<string, boolean>;
+  modelsDir: string;
+  models: WhisperModelInfo[];
+  totalSizeBytes: number;
+  expectedTotalBytes: number;
+  downloading: boolean;
+}
+
 export type BatchMode = 'sample' | 'independent';
 
 export interface BatchVideoMeta {
