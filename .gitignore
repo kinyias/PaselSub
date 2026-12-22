@@ -11,6 +11,7 @@ env/
 backend/settings.json
 backend/user_voices.json
 backend/user_favorites.json
+backend/voice_gen_history.json
 backend/audio/
 .env
 .env.*
@@ -35,3 +36,5 @@ dist/
 
 # Projects
 projects/
+
+generated_voices
