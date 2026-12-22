@@ -96,14 +96,19 @@ async def reveal_in_explorer_endpoint(body: Dict[str, Any]):
     abs_path = os.path.abspath(path)
     try:
         if sys.platform == "win32":
-            if os.path.exists(abs_path):
+            if os.path.isdir(abs_path):
+                subprocess.Popen(["explorer.exe", abs_path])
+            elif os.path.exists(abs_path):
                 subprocess.Popen(["explorer.exe", "/select,", abs_path])
             elif os.path.exists(os.path.dirname(abs_path)):
                 subprocess.Popen(["explorer.exe", os.path.dirname(abs_path)])
             else:
                 subprocess.Popen(["explorer.exe"])
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", abs_path])
+            if os.path.isdir(abs_path):
+                subprocess.Popen(["open", abs_path])
+            else:
+                subprocess.Popen(["open", "-R", abs_path])
         else:
             dir_path = os.path.dirname(abs_path) if os.path.isfile(abs_path) else abs_path
             subprocess.Popen(["xdg-open", dir_path])

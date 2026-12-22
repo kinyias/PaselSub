@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import tempfile
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Union
 
@@ -144,6 +145,7 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
     text = (req.get("text") or "").strip()
     voice_id = req.get("voiceId") or req.get("voice_id")
     dest_path = req.get("destPath") or req.get("outputPath")
+    output_dir = (req.get("outputDir") or "").strip()
     speed = float(req.get("speed") or 1.0)
     op_id = req.get("opId") or req.get("op_id")
     explicit_engine = (req.get("engine") or "").lower().strip()
@@ -155,7 +157,11 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
     if use_vieneu:
         target_voice_id = voice_id or "vieneu:Ngọc Huyền"
         if not dest_path:
-            dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_vieneu_{uuid.uuid4().hex}.wav")
+            if output_dir:
+                os.makedirs(output_dir, exist_ok=True)
+                dest_path = os.path.join(output_dir, f"voice_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.wav")
+            else:
+                dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_vieneu_{uuid.uuid4().hex}.wav")
         res = await asyncio.to_thread(
             generate_tts_batch_sync,
             items=[{"id": "single_0", "text": text, "voiceId": target_voice_id, "destPath": dest_path, "speed": speed}],
@@ -180,7 +186,11 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
 
     clean_voice_id = normalize_capcut_voice_id(voice_id)
     if not dest_path:
-        dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_{uuid.uuid4().hex}.mp3")
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+            dest_path = os.path.join(output_dir, f"voice_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.mp3")
+        else:
+            dest_path = os.path.join(get_temp_dir(load_transcript_settings()), f"tts_{uuid.uuid4().hex}.mp3")
     try:
         res = await runner_generate_tts(text=text, voice_id=clean_voice_id, dest_path=dest_path, speed=speed, op_id=op_id)
         out_path = res.get("outputPath") or dest_path

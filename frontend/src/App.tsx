@@ -4153,11 +4153,18 @@ export default function App() {
           selectedVoice={selectedVoice}
           voiceId={voiceId}
           speed={ttsSpeed}
+          outputDir={settings.voiceGenOutputDir || ''}
           onChangeSpeed={(v) => {
             setTtsSpeed(v);
             updateSetting({ defaultTtsSpeed: v });
           }}
-          onOpenVoicePicker={() => setVoicePickerOpen(true)}
+          onChangeOutputDir={(dir) => {
+            updateSetting({ voiceGenOutputDir: dir });
+          }}
+          onOpenVoicePicker={() => {
+            setVoicePickerTarget({ kind: 'default', initialGender: 'all', title: 'Chọn giọng đọc' });
+            setVoicePickerOpen(true);
+          }}
         />
       )}
 

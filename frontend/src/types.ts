@@ -321,6 +321,7 @@ export interface AppSettings {
   modelsDir?: string;
   defaultTtsVoice?: string;
   defaultTtsSpeed?: number;
+  voiceGenOutputDir?: string;
   ttsFitMode?: 'natural_flow' | 'speed_up_tts' | 'stretch_video';
   ttsGlobalVoiceRate?: string | number;
   videoVolume?: number;
@@ -335,6 +336,18 @@ export interface AppSettings {
   };
   ocr?: OcrSettings;
   [key: string]: unknown;
+}
+
+export interface VoiceGenHistoryItem {
+  id: string;
+  text: string;
+  voiceId?: string;
+  voiceLabel: string;
+  path: string;
+  dur: number;
+  size: number;
+  createdAt?: number;
+  exists?: boolean;
 }
 
 export interface WsEvent {

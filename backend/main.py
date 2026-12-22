@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
+from core.storage import load_json, save_json_atomic
 from core.ws_manager import ws_manager
 from router.batch import router as batch_router
 from router.compute_time_plan import router as timing_router
@@ -142,6 +143,33 @@ async def get_accel_status():
 
 USER_VOICES_FILE = os.path.join(BASE_DIR, "user_voices.json")
 USER_FAVORITES_FILE = os.path.join(BASE_DIR, "user_favorites.json")
+VOICE_GEN_HISTORY_FILE = os.path.join(BASE_DIR, "voice_gen_history.json")
+DEFAULT_VOICE_GEN_DIR = os.path.join(PASELSUB_DIR, "generated_voices")
+
+
+def _resolve_voice_gen_dir() -> str:
+    try:
+        from service.setting import load_transcript_settings
+
+        custom = (load_transcript_settings().get("voiceGenOutputDir") or "").strip()
+        target = custom or DEFAULT_VOICE_GEN_DIR
+    except Exception:
+        target = DEFAULT_VOICE_GEN_DIR
+    os.makedirs(target, exist_ok=True)
+    return os.path.abspath(target)
+
+
+def _load_voice_history() -> list:
+    items = load_json(VOICE_GEN_HISTORY_FILE, [])
+    if not isinstance(items, list):
+        return []
+    result = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        p = item.get("path") or ""
+        result.append({**item, "exists": bool(p and os.path.isfile(p))})
+    return result
 
 
 def _load_list_file(path: str) -> list:
@@ -245,7 +273,54 @@ async def get_tts_engines_status():
 
 @app.get("/api/history")
 async def get_tts_history():
-    return []
+    return _load_voice_history()
+
+
+@app.get("/api/user/voice-history")
+async def get_user_voice_history():
+    return {
+        "items": _load_voice_history(),
+        "outputDir": _resolve_voice_gen_dir(),
+    }
+
+
+@app.post("/api/user/voice-history")
+async def add_user_voice_history(body: dict):
+    item_id = str(body.get("id") or int(time.time() * 1000))
+    path = str(body.get("path") or "")
+    entry = {
+        "id": item_id,
+        "text": str(body.get("text") or ""),
+        "voiceId": str(body.get("voiceId") or ""),
+        "voiceLabel": str(body.get("voiceLabel") or ""),
+        "path": path,
+        "dur": float(body.get("dur") or 0),
+        "size": int(body.get("size") or 0),
+        "createdAt": int(body.get("createdAt") or int(time.time() * 1000)),
+    }
+    raw_items = load_json(VOICE_GEN_HISTORY_FILE, [])
+    if not isinstance(raw_items, list):
+        raw_items = []
+    updated = [entry] + [x for x in raw_items if isinstance(x, dict) and str(x.get("id")) != item_id]
+    updated = updated[:200]
+    save_json_atomic(VOICE_GEN_HISTORY_FILE, updated)
+    return {"success": True, "items": _load_voice_history()}
+
+
+@app.delete("/api/user/voice-history/{item_id}")
+async def delete_user_voice_history_item(item_id: str):
+    raw_items = load_json(VOICE_GEN_HISTORY_FILE, [])
+    if not isinstance(raw_items, list):
+        raw_items = []
+    updated = [x for x in raw_items if isinstance(x, dict) and str(x.get("id")) != item_id]
+    save_json_atomic(VOICE_GEN_HISTORY_FILE, updated)
+    return {"success": True, "items": _load_voice_history()}
+
+
+@app.delete("/api/user/voice-history")
+async def clear_user_voice_history():
+    save_json_atomic(VOICE_GEN_HISTORY_FILE, [])
+    return {"success": True, "items": []}
 
 
 @app.get("/api/queue")

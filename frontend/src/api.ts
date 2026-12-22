@@ -17,6 +17,7 @@ import type {
   SpeakerProfile,
   TempStorageInfo,
   TimingPlan,
+  VoiceGenHistoryItem,
   VoiceItem,
 } from './types';
 
@@ -242,6 +243,7 @@ export const api = {
     voiceId: string;
     engine?: string;
     destPath?: string;
+    outputDir?: string;
     speed?: number;
     opId?: string;
   }) =>
@@ -254,6 +256,18 @@ export const api = {
       engine: string;
       voiceId: string;
     }>('/api/transcript/generate-tts', payload),
+  getVoiceHistory: () =>
+    reqJson<{ items: VoiceGenHistoryItem[]; outputDir: string }>('/api/user/voice-history'),
+  addVoiceHistory: (item: VoiceGenHistoryItem) =>
+    postJson<{ success: boolean; items: VoiceGenHistoryItem[] }>('/api/user/voice-history', item),
+  deleteVoiceHistoryItem: (id: string) =>
+    reqJson<{ success: boolean; items: VoiceGenHistoryItem[] }>(`/api/user/voice-history/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  clearVoiceHistory: () =>
+    reqJson<{ success: boolean; items: VoiceGenHistoryItem[] }>('/api/user/voice-history', {
+      method: 'DELETE',
+    }),
   generateTtsBatch: (payload: {
     opId: string;
     language: string;
