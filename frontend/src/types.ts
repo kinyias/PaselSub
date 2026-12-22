@@ -228,6 +228,10 @@ export interface Segment {
   shadowBlur?: number;
   subX?: number;
   subY?: number;
+  karaokeEnabled?: boolean;
+  karaokeMode?: 'highlight' | 'fill' | 'box';
+  karaokeColor?: string;
+  karaokeScale?: number;
 }
 
 export interface MediaInfo {
@@ -564,6 +568,17 @@ export interface SubtitleStyleSnapshot {
   shadowBlur?: number;
   subX?: number;
   subY?: number;
+  karaokeEnabled?: boolean;
+  karaokeMode?: 'highlight' | 'fill' | 'box';
+  karaokeColor?: string;
+  karaokeScale?: number;
+}
+
+export interface SubtitleStylePreset {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  style: SubtitleStyleSnapshot;
 }
 
 export interface BatchSampleConfig {

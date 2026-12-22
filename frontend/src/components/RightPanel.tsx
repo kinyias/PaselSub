@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
-import { streamFileUrl } from '../api';
+import { api, streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
 import type {
   AspectRatioOption,
@@ -9,6 +9,8 @@ import type {
   OverlayItem,
   Segment,
   SpeakerProfile,
+  SubtitleStylePreset,
+  SubtitleStyleSnapshot,
   VideoBackgroundConfig,
   VideoTransformConfig,
   VoiceItem,
@@ -139,7 +141,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 }) => {
   const subtitleFonts = useSubtitleFonts();
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
-  const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
+  const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false, karaoke: false });
+  const [stylePresets, setStylePresets] = useState<SubtitleStylePreset[]>([]);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const [showPresetForm, setShowPresetForm] = useState(false);
   const [tab, setTab] = useState<'subs' | 'speakers' | 'props' | 'ocr'>('subs');
   const [speakerFilter, setSpeakerFilter] = useState<string>('all');
   const [propSubTab, setPropSubTab] = useState<'style' | 'transform' | 'video'>('style');
@@ -159,6 +165,67 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       setTab('props');
     }
   }, [selectedOverlayId]);
+
+  useEffect(() => {
+    api
+      .getStylePresets()
+      .then((res) => setStylePresets(res.presets || []))
+      .catch(() => {});
+  }, []);
+
+  const captureCurrentStyle = (seg: Segment): SubtitleStyleSnapshot => ({
+    fontFamily: seg.fontFamily,
+    fontSize: seg.fontSize,
+    fontColor: seg.fontColor,
+    textOpacity: seg.textOpacity,
+    wordsPerLine: seg.wordsPerLine,
+    linesPerSegment: seg.linesPerSegment,
+    captionStyle: seg.captionStyle,
+    backgroundColor: seg.backgroundColor,
+    bgOpacity: seg.bgOpacity,
+    bgRadius: seg.bgRadius,
+    bgEnabled: seg.bgEnabled,
+    strokeEnabled: seg.strokeEnabled,
+    strokeColor: seg.strokeColor,
+    strokeWidth: seg.strokeWidth,
+    shadowEnabled: seg.shadowEnabled,
+    shadowColor: seg.shadowColor,
+    shadowBlur: seg.shadowBlur,
+    karaokeEnabled: seg.karaokeEnabled,
+    karaokeMode: seg.karaokeMode,
+    karaokeColor: seg.karaokeColor,
+    karaokeScale: seg.karaokeScale,
+  });
+
+  const handleSavePreset = async (seg: Segment) => {
+    const name = presetNameInput.trim();
+    if (!name) {
+      message.warning('Hãy nhập tên Style Preset.');
+      return;
+    }
+    setSavingPreset(true);
+    try {
+      const res = await api.saveStylePreset({ name, style: captureCurrentStyle(seg) });
+      setStylePresets(res.presets || []);
+      setPresetNameInput('');
+      setShowPresetForm(false);
+      message.success(`Đã lưu preset “${name}”.`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Lưu preset thất bại');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    try {
+      const res = await api.deleteStylePreset(presetId);
+      setStylePresets(res.presets || []);
+      message.success('Đã xóa preset.');
+    } catch {
+      message.error('Không xóa được preset.');
+    }
+  };
 
   const showOcrTab = Boolean(ocr && (ocr.active || ocr.hasResult));
 
@@ -1347,6 +1414,105 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
                 {propSubTab === 'style' ? (
                   <>
+                    {/* Style Presets */}
+                    <div className="prop-field" style={{ paddingBottom: 8, borderBottom: '1px solid var(--border-2)' }}>
+                      <div className="flex items-center justify-between">
+                        <label className="prop-label">Mẫu nhanh (Style Preset)</label>
+                        <button
+                          type="button"
+                          onClick={() => setShowPresetForm((v) => !v)}
+                          style={{
+                            fontSize: 10,
+                            color: 'var(--accent)',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          {showPresetForm ? 'Hủy' : '+ Lưu mẫu'}
+                        </button>
+                      </div>
+                      {showPresetForm && (
+                        <div className="flex gap-1.5 mt-1">
+                          <input
+                            type="text"
+                            className="studio-input"
+                            style={{ flex: 1, height: 28, fontSize: 11.5 }}
+                            placeholder="Tên preset..."
+                            value={presetNameInput}
+                            onChange={(e) => setPresetNameInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSavePreset(selectedSeg);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn--primary"
+                            style={{ height: 28, fontSize: 11, padding: '0 10px' }}
+                            disabled={savingPreset}
+                            onClick={() => handleSavePreset(selectedSeg)}
+                          >
+                            Lưu
+                          </button>
+                        </div>
+                      )}
+                      {stylePresets.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
+                          {stylePresets.map((p) => (
+                            <span
+                              key={p.id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                borderRadius: 6,
+                                border: '1px solid var(--border-2)',
+                                background: 'var(--elev)',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (p.style.fontFamily) ensureSubtitleFontLoaded(p.style.fontFamily);
+                                  updateStyle(p.style);
+                                  message.success(`Đã áp dụng “${p.name}”.`);
+                                }}
+                                style={{
+                                  background: 'transparent',
+                                  border: 0,
+                                  color: 'var(--ink-2)',
+                                  fontSize: 10.5,
+                                  padding: '3px 7px',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {p.name}
+                              </button>
+                              {!p.builtin && (
+                                <button
+                                  type="button"
+                                  title="Xóa preset"
+                                  onClick={() => handleDeletePreset(p.id)}
+                                  style={{
+                                    background: 'transparent',
+                                    border: 0,
+                                    borderLeft: '1px solid var(--border-2)',
+                                    color: 'var(--faint)',
+                                    fontSize: 11,
+                                    padding: '2px 5px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="prop-field">
                       <label className="prop-label">Nội dung phụ đề</label>
                       <input
@@ -1686,6 +1852,83 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                             />
                             <span className="prop-fx-val">{selectedSeg.shadowBlur ?? 20}%</span>
                           </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Hiệu ứng Karaoke / Highlight từng từ */}
+                    <div style={{ border: '1px solid var(--border-2)', borderRadius: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.015)' }}>
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 cursor-pointer" style={{ margin: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedSeg.karaokeEnabled)}
+                            onChange={(e) => {
+                              updateStyle({
+                                karaokeEnabled: e.target.checked,
+                                karaokeMode: selectedSeg.karaokeMode || 'highlight',
+                                karaokeColor: selectedSeg.karaokeColor || '#FFD700',
+                                karaokeScale: selectedSeg.karaokeScale || 108,
+                              });
+                              if (e.target.checked) setFxOpen((p) => ({ ...p, karaoke: true }));
+                            }}
+                            style={{ accentColor: 'var(--accent)' }}
+                          />
+                          <span className="prop-label">Karaoke / Nổi từng từ</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFxOpen((p) => ({ ...p, karaoke: !p.karaoke }))}
+                          className="bg-transparent border-0 p-0 cursor-pointer flex"
+                        >
+                          <span className="material-symbols-rounded" style={{ fontSize: 16, color: 'var(--muted)' }}>
+                            {fxOpen.karaoke ? 'expand_less' : 'expand_more'}
+                          </span>
+                        </button>
+                      </div>
+                      {fxOpen.karaoke && (
+                        <div className="flex flex-col gap-2 mt-2">
+                          <select
+                            className="studio-select"
+                            value={selectedSeg.karaokeMode || 'highlight'}
+                            onChange={(e) =>
+                              updateStyle({ karaokeMode: e.target.value as 'highlight' | 'fill' | 'box' })
+                            }
+                          >
+                            <option value="highlight">Nổi màu từng từ (TikTok)</option>
+                            <option value="fill">Quét màu mượt (Karaoke)</option>
+                            <option value="box">Hộp nền nổi từng từ</option>
+                          </select>
+                          <div className="prop-color-row">
+                            <input
+                              type="color"
+                              value={selectedSeg.karaokeColor || '#FFD700'}
+                              onChange={(e) => updateStyle({ karaokeColor: e.target.value })}
+                              style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                            />
+                            <input
+                              type="text"
+                              className="studio-input"
+                              style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                              value={selectedSeg.karaokeColor || '#FFD700'}
+                              onChange={(e) => updateStyle({ karaokeColor: e.target.value })}
+                            />
+                          </div>
+                          {(selectedSeg.karaokeMode || 'highlight') !== 'fill' && (
+                            <div className="prop-fx-row">
+                              <span style={{ fontSize: 11, color: 'var(--muted)', minWidth: 52 }}>Phóng to</span>
+                              <input
+                                type="range"
+                                min={100}
+                                max={130}
+                                step={2}
+                                value={selectedSeg.karaokeScale ?? 108}
+                                style={{ flex: 1 }}
+                                onChange={(e) => updateStyle({ karaokeScale: Number(e.target.value) })}
+                              />
+                              <span className="prop-fx-val">{selectedSeg.karaokeScale ?? 108}%</span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

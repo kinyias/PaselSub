@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
-import { buildCssColorFilter, DEFAULT_VIDEO_BACKGROUND, DEFAULT_VIDEO_TRANSFORM, getActiveSubtitlePage } from '../utils';
+import {
+  buildCssColorFilter,
+  computeKaraokeWordTimings,
+  DEFAULT_VIDEO_BACKGROUND,
+  DEFAULT_VIDEO_TRANSFORM,
+  getActiveSubtitlePageWithSpan,
+} from '../utils';
 import type {
   AspectRatioOption,
   AutoDuckingConfig,
@@ -893,8 +899,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     clearTtsPool();
   }, [videoPath]);
 
-  const subLines = useMemo(() => {
-    if (!showSubtitles || !activeSegment) return [];
+  const subPageInfo = useMemo(() => {
+    if (!showSubtitles || !activeSegment) return { lines: [] as string[], pageStart: 0, pageEnd: 0 };
     const raw = (
       activeSegment.dubbingText ||
       activeSegment.subtitleText ||
@@ -902,7 +908,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       activeSegment.text ||
       ''
     ).trim();
-    return getActiveSubtitlePage(
+    return getActiveSubtitlePageWithSpan(
       raw,
       activeSegment.startTime,
       activeSegment.endTime,
@@ -911,6 +917,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       activeSegment.linesPerSegment,
     );
   }, [showSubtitles, activeSegment, currentTime]);
+  const subLines = subPageInfo.lines;
+  const karaokeTimings = useMemo(() => {
+    if (!activeSegment?.karaokeEnabled || subPageInfo.lines.length === 0) return [];
+    return computeKaraokeWordTimings(subPageInfo.lines, subPageInfo.pageStart, subPageInfo.pageEnd);
+  }, [activeSegment?.karaokeEnabled, subPageInfo]);
 
   useEffect(() => {
     ensureSubtitleFontLoaded(activeSegment?.fontFamily || 'Manrope');
@@ -1823,11 +1834,76 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                       };
                     })()}
                   >
-                    {subLines.map((line, i) => (
-                      <div key={i} style={{ whiteSpace: 'nowrap' }}>
-                        {line}
-                      </div>
-                    ))}
+                    {subLines.map((line, i) => {
+                      if (!activeSegment?.karaokeEnabled || karaokeTimings.length === 0) {
+                        return (
+                          <div key={i} style={{ whiteSpace: 'nowrap' }}>
+                            {line}
+                          </div>
+                        );
+                      }
+                      const kMode = activeSegment.karaokeMode || 'highlight';
+                      const kColor = activeSegment.karaokeColor || '#FFD700';
+                      const kScale = Math.max(1, (activeSegment.karaokeScale || 108) / 100);
+                      const baseColor = activeSegment.fontColor || '#FFFFFF';
+                      const words = line.split(/\s+/).filter(Boolean);
+                      return (
+                        <div key={i} style={{ whiteSpace: 'nowrap' }}>
+                          {words.map((word, wi) => {
+                            const wt = karaokeTimings.find((t) => t.lineIdx === i && t.wordIdx === wi);
+                            const isPast = wt ? currentTime >= wt.end : false;
+                            const isActive = wt ? currentTime >= wt.start && currentTime < wt.end : false;
+                            const pct =
+                              wt && isActive
+                                ? Math.max(0, Math.min(100, ((currentTime - wt.start) / Math.max(0.01, wt.end - wt.start)) * 100))
+                                : 0;
+
+                            let wStyle: React.CSSProperties = {
+                              display: 'inline-block',
+                              marginRight: wi < words.length - 1 ? '0.28em' : 0,
+                              transition: kMode === 'fill' ? 'none' : 'transform 0.08s ease, color 0.08s ease',
+                            };
+                            if (kMode === 'fill') {
+                              if (isPast) {
+                                wStyle = { ...wStyle, color: kColor };
+                              } else if (isActive) {
+                                wStyle = {
+                                  ...wStyle,
+                                  backgroundImage: `linear-gradient(90deg, ${kColor} ${pct.toFixed(1)}%, ${baseColor} ${pct.toFixed(1)}%)`,
+                                  WebkitBackgroundClip: 'text',
+                                  backgroundClip: 'text',
+                                  color: 'transparent',
+                                };
+                              }
+                            } else if (kMode === 'box' && isActive) {
+                              wStyle = {
+                                ...wStyle,
+                                background: kColor,
+                                color: '#111',
+                                borderRadius: 4,
+                                padding: '0 0.16em',
+                                transform: `scale(${kScale})`,
+                                fontWeight: 700,
+                                WebkitTextStroke: '0px transparent',
+                                textShadow: 'none',
+                              };
+                            } else if (isActive) {
+                              wStyle = {
+                                ...wStyle,
+                                color: kColor,
+                                transform: `scale(${kScale})`,
+                                fontWeight: 700,
+                              };
+                            }
+                            return (
+                              <span key={wi} style={wStyle}>
+                                {word}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

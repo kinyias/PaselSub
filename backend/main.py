@@ -330,6 +330,123 @@ async def get_tts_queue():
     return []
 
 
+STYLE_PRESETS_FILE = os.path.join(BASE_DIR, "subtitle_style_presets.json")
+
+BUILTIN_STYLE_PRESETS = [
+    {
+        "id": "builtin_tiktok_gold",
+        "name": "TikTok Vàng Nổi",
+        "builtin": True,
+        "style": {
+            "fontFamily": "Montserrat",
+            "fontSize": 34,
+            "fontColor": "#FFFFFF",
+            "textOpacity": 100,
+            "captionStyle": "outline",
+            "bgEnabled": False,
+            "strokeEnabled": True,
+            "strokeColor": "#000000",
+            "strokeWidth": 22,
+            "shadowEnabled": True,
+            "shadowColor": "#000000",
+            "shadowBlur": 25,
+            "karaokeEnabled": True,
+            "karaokeMode": "highlight",
+            "karaokeColor": "#FFD700",
+            "karaokeScale": 112,
+        },
+    },
+    {
+        "id": "builtin_karaoke_shorts",
+        "name": "Karaoke Shorts",
+        "builtin": True,
+        "style": {
+            "fontFamily": "Manrope",
+            "fontSize": 32,
+            "fontColor": "#FFFFFF",
+            "textOpacity": 100,
+            "captionStyle": "box",
+            "bgEnabled": True,
+            "backgroundColor": "#000000",
+            "bgOpacity": 0.65,
+            "bgRadius": 10,
+            "strokeEnabled": False,
+            "shadowEnabled": False,
+            "karaokeEnabled": True,
+            "karaokeMode": "fill",
+            "karaokeColor": "#3ECF8E",
+            "karaokeScale": 100,
+        },
+    },
+    {
+        "id": "builtin_cinema_minimal",
+        "name": "Điện Ảnh Tối Giản",
+        "builtin": True,
+        "style": {
+            "fontFamily": "Manrope",
+            "fontSize": 26,
+            "fontColor": "#F4F1EA",
+            "textOpacity": 100,
+            "captionStyle": "outline",
+            "bgEnabled": False,
+            "strokeEnabled": True,
+            "strokeColor": "#000000",
+            "strokeWidth": 10,
+            "shadowEnabled": True,
+            "shadowColor": "#000000",
+            "shadowBlur": 35,
+            "karaokeEnabled": False,
+        },
+    },
+    {
+        "id": "builtin_classic_box",
+        "name": "Hộp Đen Cổ Điển",
+        "builtin": True,
+        "style": {
+            "fontFamily": "Manrope",
+            "fontSize": 28,
+            "fontColor": "#FFFFFF",
+            "textOpacity": 100,
+            "captionStyle": "box",
+            "bgEnabled": True,
+            "backgroundColor": "#000000",
+            "bgOpacity": 0.75,
+            "bgRadius": 6,
+            "strokeEnabled": False,
+            "shadowEnabled": False,
+            "karaokeEnabled": False,
+        },
+    },
+]
+
+
+@app.get("/api/user/style-presets")
+async def get_style_presets():
+    user_presets = _load_list_file(STYLE_PRESETS_FILE)
+    return {"presets": [*BUILTIN_STYLE_PRESETS, *user_presets]}
+
+
+@app.post("/api/user/style-presets")
+async def save_style_preset(body: dict):
+    name = str(body.get("name") or "").strip()
+    style = body.get("style")
+    if not name or not isinstance(style, dict):
+        return JSONResponse(status_code=400, content={"detail": "Thiếu tên hoặc dữ liệu style preset."})
+    preset_id = str(body.get("id") or f"user_{int(time.time() * 1000)}")
+    entry = {"id": preset_id, "name": name, "builtin": False, "style": style}
+    user_presets = [p for p in _load_list_file(STYLE_PRESETS_FILE) if isinstance(p, dict) and p.get("id") != preset_id]
+    user_presets.append(entry)
+    save_json_atomic(STYLE_PRESETS_FILE, user_presets)
+    return {"success": True, "preset": entry, "presets": [*BUILTIN_STYLE_PRESETS, *user_presets]}
+
+
+@app.delete("/api/user/style-presets/{preset_id}")
+async def delete_style_preset(preset_id: str):
+    user_presets = [p for p in _load_list_file(STYLE_PRESETS_FILE) if isinstance(p, dict) and p.get("id") != preset_id]
+    save_json_atomic(STYLE_PRESETS_FILE, user_presets)
+    return {"success": True, "presets": [*BUILTIN_STYLE_PRESETS, *user_presets]}
+
+
 FRONTEND_DIST = os.path.join(PASELSUB_DIR, "frontend", "dist")
 if os.path.isdir(FRONTEND_DIST):
     FRONTEND_DIR = FRONTEND_DIST

@@ -20,6 +20,8 @@ import type {
   OcrVisionProvider,
   Segment,
   SpeakerProfile,
+  SubtitleStylePreset,
+  SubtitleStyleSnapshot,
   TempStorageInfo,
   TimingPlan,
   VocalSeparationStatus,
@@ -303,6 +305,18 @@ export const api = {
     reqJson<{ success: boolean; items: VoiceGenHistoryItem[] }>('/api/user/voice-history', {
       method: 'DELETE',
     }),
+  getStylePresets: () =>
+    reqJson<{ presets: SubtitleStylePreset[] }>('/api/user/style-presets'),
+  saveStylePreset: (payload: { id?: string; name: string; style: SubtitleStyleSnapshot }) =>
+    postJson<{ success: boolean; preset: SubtitleStylePreset; presets: SubtitleStylePreset[] }>(
+      '/api/user/style-presets',
+      payload,
+    ),
+  deleteStylePreset: (presetId: string) =>
+    reqJson<{ success: boolean; presets: SubtitleStylePreset[] }>(
+      `/api/user/style-presets/${encodeURIComponent(presetId)}`,
+      { method: 'DELETE' },
+    ),
   generateTtsBatch: (payload: {
     opId: string;
     language: string;

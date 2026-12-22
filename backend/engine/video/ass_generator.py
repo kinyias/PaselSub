@@ -122,6 +122,39 @@ def _ass_rounded_rect_path(w: float, h: float, r: float) -> str:
     )
 
 
+def _compute_word_timings(
+    lines: list[str],
+    page_start: float,
+    page_end: float,
+) -> list[dict[str, Any]]:
+    """Distribute `[page_start, page_end]` across words using `max(2, len(word))` weights."""
+    tokens: list[tuple[int, int, str]] = []
+    for li, line in enumerate(lines):
+        for wi, w in enumerate(line.split()):
+            tokens.append((li, wi, w))
+    if not tokens:
+        return []
+    weights = [max(2, len(t[2])) for t in tokens]
+    total_w = float(sum(weights))
+    dur = max(0.05, page_end - page_start)
+    out: list[dict[str, Any]] = []
+    cursor = page_start
+    for idx, ((li, wi, word), wt) in enumerate(zip(tokens, weights)):
+        w_end = page_end if idx == len(tokens) - 1 else cursor + dur * (wt / total_w)
+        out.append(
+            {
+                "lineIdx": li,
+                "wordIdx": wi,
+                "word": word,
+                "start": cursor,
+                "end": max(cursor + 0.01, w_end),
+                "durCs": max(1, _js_round((w_end - cursor) * 100.0)),
+            }
+        )
+        cursor = w_end
+    return out
+
+
 def generate_ass(
     segments: list[dict[str, Any]],
     video_w: int,
@@ -170,11 +203,11 @@ def generate_ass(
         dur = max(0.001, seg_end - seg_start)
         weights = [max(1, sum(len(ln.split()) for ln in page)) for page in pages]
         total_weight = sum(weights)
-        page_spans: list[tuple[str, str, list[str]]] = []
+        page_spans: list[tuple[float, float, str, str, list[str]]] = []
         cursor = seg_start
         for pi, page in enumerate(pages):
             p_end = seg_end if pi == len(pages) - 1 else cursor + dur * (weights[pi] / total_weight)
-            page_spans.append((format_ass_time(cursor), format_ass_time(p_end), page))
+            page_spans.append((cursor, p_end, format_ass_time(cursor), format_ass_time(p_end), page))
             cursor = p_end
 
         scale_h = float(video_h) / 720.0 if video_h > 0 else 1.0
@@ -236,7 +269,88 @@ def generate_ass(
         else:
             shad_tag = "\\shad0"
 
-        for start, end, lines in page_spans:
+        karaoke_en = bool(seg.get("karaokeEnabled"))
+        karaoke_mode = str(seg.get("karaokeMode") or "highlight").lower()
+        if karaoke_mode not in ("highlight", "fill", "box"):
+            karaoke_mode = "highlight"
+        k_col = hex_to_ass_color(seg.get("karaokeColor") or "#FFD700", text_op)
+        raw_k_scale = seg.get("karaokeScale")
+        k_scale = max(100, min(135, _js_round(float(raw_k_scale)))) if _is_finite(raw_k_scale) else 108
+
+        def _emit_line_event(
+            ev_start: str,
+            ev_end: str,
+            an: int,
+            px_x: int,
+            px_y: int,
+            line_text: str,
+            extra_tags: str = "",
+        ) -> None:
+            events.append(
+                f"Dialogue: 1,{ev_start},{ev_end},Default,,0,0,0,,"
+                f"{{\\an{an}\\pos({px_x},{px_y})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{extra_tags}{bord}{shad_tag}}}"
+                f"{line_text}"
+            )
+
+        def _render_karaoke_lines(
+            p_start_f: float,
+            p_end_f: float,
+            p_start_s: str,
+            p_end_s: str,
+            lines: list[str],
+            an: int,
+            pos_fn: Any,
+        ) -> None:
+            word_timings = _compute_word_timings(lines, p_start_f, p_end_f)
+            if not word_timings:
+                return
+            if karaoke_mode == "fill":
+                # Standard ASS smooth sweep: \1c = highlighted (sung) color, \2c = unsung base color
+                for li, line in enumerate(lines):
+                    lw = [wt for wt in word_timings if wt["lineIdx"] == li]
+                    if not lw:
+                        continue
+                    px_x, px_y = pos_fn(li)
+                    lead_cs = max(0, _js_round((lw[0]["start"] - p_start_f) * 100.0))
+                    parts = [f"{{\\k{lead_cs}}}"] if lead_cs > 0 else []
+                    for wt in lw:
+                        parts.append(f"{{\\kf{wt['durCs']}}}{escape_ass_text(wt['word'])}")
+                    events.append(
+                        f"Dialogue: 1,{p_start_s},{p_end_s},Default,,0,0,0,,"
+                        f"{{\\an{an}\\pos({px_x},{px_y})\\fn{ff}\\fs{ass_fs}\\1c{k_col['color']}\\1a{k_col['alpha']}\\2c{prim['color']}\\2a{prim['alpha']}{bord}{shad_tag}}}"
+                        + " ".join(parts)
+                    )
+                return
+
+            # Word-by-word highlight / box slices (layer 0 background stays static — zero flicker)
+            for active_wt in word_timings:
+                ws = format_ass_time(active_wt["start"])
+                we = format_ass_time(active_wt["end"])
+                if ws == we:
+                    continue
+                for li, line in enumerate(lines):
+                    px_x, px_y = pos_fn(li)
+                    words = line.split()
+                    rendered_words: list[str] = []
+                    for wi, w in enumerate(words):
+                        esc_w = escape_ass_text(w)
+                        if li == active_wt["lineIdx"] and wi == active_wt["wordIdx"]:
+                            if karaoke_mode == "box":
+                                rendered_words.append(
+                                    f"{{\\1c{k_col['color']}\\3c{k_col['color']}\\bord{max(3, _js_round(fs * 0.14))}"
+                                    f"\\fscx{k_scale}\\fscy{k_scale}\\b1}}{esc_w}"
+                                    f"{{\\1c{prim['color']}\\fscx100\\fscy100\\b0{bord}}}"
+                                )
+                            else:
+                                rendered_words.append(
+                                    f"{{\\1c{k_col['color']}\\fscx{k_scale}\\fscy{k_scale}\\b1}}{esc_w}"
+                                    f"{{\\1c{prim['color']}\\fscx100\\fscy100\\b0}}"
+                                )
+                        else:
+                            rendered_words.append(esc_w)
+                    _emit_line_event(ws, we, an, px_x, px_y, " ".join(rendered_words))
+
+        for p_start_f, p_end_f, start, end, lines in page_spans:
             if bg_en and has_box:
                 bgc = hex_to_ass_color(seg.get("backgroundColor") or "#000000", bgo * text_op)
                 rect_path = _ass_rounded_rect_path(bw, bh, bg_radius)
@@ -248,13 +362,15 @@ def generate_ass(
 
             if has_box:
                 cx = _js_round(bx + bw / 2.0)
-                for li, line in enumerate(lines):
-                    cy = _js_round(by + py + li * lh + top_shift)
-                    events.append(
-                        f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
-                        f"{{\\an8\\pos({cx},{cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                        f"{escape_ass_text(line)}"
+                if karaoke_en:
+                    _render_karaoke_lines(
+                        p_start_f, p_end_f, start, end, lines, 8,
+                        lambda li: (cx, _js_round(by + py + li * lh + top_shift)),
                     )
+                else:
+                    for li, line in enumerate(lines):
+                        cy = _js_round(by + py + li * lh + top_shift)
+                        _emit_line_event(start, end, 8, cx, cy, escape_ass_text(line))
             else:
                 cx = _js_round(norm_x * video_w)
                 cy = _js_round(norm_y * video_h)
@@ -282,13 +398,15 @@ def generate_ass(
                         f"{rect_path}{{\\p0}}"
                     )
                 n_lines = len(lines)
-                for li, line in enumerate(lines):
-                    line_cy = _js_round(cy + (li - (n_lines - 1) / 2.0) * lh + center_shift)
-                    events.append(
-                        f"Dialogue: 1,{start},{end},Default,,0,0,0,,"
-                        f"{{\\an5\\pos({cx},{line_cy})\\fn{ff}\\fs{ass_fs}\\1c{prim['color']}\\1a{prim['alpha']}{bord}{shad_tag}}}"
-                        f"{escape_ass_text(line)}"
+                if karaoke_en:
+                    _render_karaoke_lines(
+                        p_start_f, p_end_f, start, end, lines, 5,
+                        lambda li: (cx, _js_round(cy + (li - (n_lines - 1) / 2.0) * lh + center_shift)),
                     )
+                else:
+                    for li, line in enumerate(lines):
+                        line_cy = _js_round(cy + (li - (n_lines - 1) / 2.0) * lh + center_shift)
+                        _emit_line_event(start, end, 5, cx, line_cy, escape_ass_text(line))
 
     return "\ufeff" + "\n".join(header + events) + "\n"
 

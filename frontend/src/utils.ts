@@ -110,6 +110,67 @@ export function wrapSubtitlePages(
   return pages;
 }
 
+export function getActiveSubtitlePageWithSpan(
+  text: string,
+  startTime: number,
+  endTime: number,
+  currentTime: number,
+  wordsPerLine?: number,
+  linesPerSegment?: number,
+): { lines: string[]; pageStart: number; pageEnd: number } {
+  const pages = wrapSubtitlePages(text, wordsPerLine, linesPerSegment);
+  if (pages.length === 0) return { lines: [], pageStart: startTime, pageEnd: endTime };
+  if (pages.length === 1) return { lines: pages[0], pageStart: startTime, pageEnd: endTime };
+  const dur = Math.max(0.001, endTime - startTime);
+  const rel = Math.max(0, Math.min(dur, currentTime - startTime));
+  const weights = pages.map((page) =>
+    Math.max(1, page.reduce((acc, line) => acc + line.split(/\s+/).filter(Boolean).length, 0)),
+  );
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  let cursor = 0;
+  for (let i = 0; i < pages.length; i++) {
+    const slice = dur * (weights[i] / totalWeight);
+    if (rel < cursor + slice || i === pages.length - 1) {
+      return { lines: pages[i], pageStart: startTime + cursor, pageEnd: startTime + cursor + slice };
+    }
+    cursor += slice;
+  }
+  return { lines: pages[pages.length - 1], pageStart: startTime, pageEnd: endTime };
+}
+
+export interface KaraokeWordTiming {
+  lineIdx: number;
+  wordIdx: number;
+  word: string;
+  start: number;
+  end: number;
+}
+
+export function computeKaraokeWordTimings(
+  lines: string[],
+  pageStart: number,
+  pageEnd: number,
+): KaraokeWordTiming[] {
+  const tokens: Array<{ lineIdx: number; wordIdx: number; word: string }> = [];
+  lines.forEach((line, lineIdx) => {
+    line
+      .split(/\s+/)
+      .filter(Boolean)
+      .forEach((word, wordIdx) => tokens.push({ lineIdx, wordIdx, word }));
+  });
+  if (tokens.length === 0) return [];
+  const weights = tokens.map((t) => Math.max(2, t.word.length));
+  const total = weights.reduce((a, b) => a + b, 0);
+  const dur = Math.max(0.05, pageEnd - pageStart);
+  let cursor = pageStart;
+  return tokens.map((t, idx) => {
+    const end = idx === tokens.length - 1 ? pageEnd : cursor + dur * (weights[idx] / total);
+    const out = { ...t, start: cursor, end: Math.max(cursor + 0.01, end) };
+    cursor = end;
+    return out;
+  });
+}
+
 export function getActiveSubtitlePage(
   text: string,
   startTime: number,
