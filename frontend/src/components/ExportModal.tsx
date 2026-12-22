@@ -55,7 +55,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [localFitMode, setLocalFitMode] = useState(fitMode);
   const [localVideoVol, setLocalVideoVol] = useState(videoVolume);
   const [localTtsVol, setLocalTtsVol] = useState(ttsVolume);
-  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [subtitleMode, setSubtitleMode] = useState<'burn' | 'soft' | 'both' | 'none'>('burn');
+  const [exportMode, setExportMode] = useState<'video' | 'audio_only'>('video');
+  const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav' | 'flac' | 'm4a'>('mp3');
+  const [audioScope, setAudioScope] = useState<'mix' | 'tts_only'>('mix');
+  const [encoderPref, setEncoderPref] = useState<'auto' | 'nvenc' | 'qsv' | 'amf' | 'cpu'>('auto');
+  const [availableEncoders, setAvailableEncoders] = useState<
+    Array<{ id: string; name: string; label: string; available: boolean; isGpu: boolean }>
+  >([]);
   const [burnOverlays, setBurnOverlays] = useState(true);
 
   useEffect(() => {
@@ -66,14 +73,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }, [open, fitMode, videoVolume, ttsVolume]);
 
   useEffect(() => {
+    if (!open || exportMode === 'audio_only') return;
+    api
+      .getExportEncoders(codec)
+      .then((res) => setAvailableEncoders(res.encoders || []))
+      .catch(() => setAvailableEncoders([]));
+  }, [open, codec, exportMode]);
+
+  useEffect(() => {
     if (!open || !sourceVideo || isBatchMode) return;
     const base = sourceVideo.replace(/\.[^.\\/]+$/, '');
-    const cand = `${base}_paselsub.${container}`;
+    const ext = exportMode === 'audio_only' ? audioFormat : container;
+    const suffix = exportMode === 'audio_only' ? (audioScope === 'tts_only' ? '_tts' : '_audio') : '_paselsub';
+    const cand = `${base}${suffix}.${ext}`;
     api
       .resolveOutputPath(cand)
       .then((r) => setOutputPath(r.outputPath || cand))
       .catch(() => setOutputPath(cand));
-  }, [open, sourceVideo, container, isBatchMode]);
+  }, [open, sourceVideo, container, exportMode, audioFormat, audioScope, isBatchMode]);
 
   useEffect(() => {
     if (!open || !isBatchMode || batchFolder) return;
@@ -141,7 +158,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           setBatchFolder(res.dirPath);
         } else {
           const stem = (sourceVideo.split(/[\\/]/).pop() || 'output').replace(/\.[^.]+$/, '');
-          setOutputPath(`${res.dirPath}\\${stem}_paselsub.${container}`);
+          const ext = exportMode === 'audio_only' ? audioFormat : container;
+          const suffix = exportMode === 'audio_only' ? (audioScope === 'tts_only' ? '_tts' : '_audio') : '_paselsub';
+          setOutputPath(`${res.dirPath}\\${stem}${suffix}.${ext}`);
         }
       }
     } catch {
@@ -170,7 +189,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         container,
         preset: preset || 'medium',
         crf: Number(crfStr || 18),
-        burnSubtitles,
+        burnSubtitles: subtitleMode === 'burn' || subtitleMode === 'both',
         burnOverlays,
       });
       return;
@@ -192,10 +211,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       bitrateKbps: bitrateKbps ? Number(bitrateKbps) : null,
       codec,
       container,
+      encoderPref,
+      subtitleMode,
+      exportMode,
+      audioFormat,
+      audioScope,
       preset: preset || 'medium',
       crf: Number(crfStr || 18),
-      burnSubtitles,
-      burnOverlays,
+      burnSubtitles: exportMode !== 'audio_only' && (subtitleMode === 'burn' || subtitleMode === 'both'),
+      burnOverlays: exportMode !== 'audio_only' && burnOverlays,
       allowInfeasible: true,
     });
   };
@@ -238,6 +262,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {!showProgress ? (
           <>
             <div id="export-options-view" className="export-view">
+              {!isBatchMode && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 4 }}>
+                  <button
+                    type="button"
+                    className={exportMode === 'video' ? 'btn--primary' : 'btn--secondary'}
+                    style={{ height: 32, fontSize: 12 }}
+                    onClick={() => setExportMode('video')}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>movie</span>
+                    Xuất Video
+                  </button>
+                  <button
+                    type="button"
+                    className={exportMode === 'audio_only' ? 'btn--primary' : 'btn--secondary'}
+                    style={{ height: 32, fontSize: 12 }}
+                    onClick={() => setExportMode('audio_only')}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>audio_file</span>
+                    Chỉ xuất Audio
+                  </button>
+                </div>
+              )}
+
               {!isBatchMode ? (
                 <div className="export-field" id="export-filename-label">
                   <label className="export-label" htmlFor="export-output-filename">
@@ -388,120 +435,182 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
               </div>
 
-              <div id="export-encode-group" className="export-encode">
-                <span className="export-label" style={{ textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: 10 }}>
-                  Thông số xuất
-                </span>
-                <div className="export-grid">
-                  <div className="export-field">
-                    <label className="export-label" htmlFor="export-resolution">
-                      Độ phân giải
-                    </label>
-                    <select
-                      id="export-resolution"
-                      className="export-select"
-                      value={resolutionH}
-                      onChange={(e) => setResolutionH(e.target.value)}
-                    >
-                      <option value="">Giữ nguyên (như video gốc)</option>
-                      <option value="2160">4K — 2160p</option>
-                      <option value="1440">2K — 1440p</option>
-                      <option value="1080">Full HD — 1080p</option>
-                      <option value="720">HD — 720p</option>
-                      <option value="480">SD — 480p</option>
-                    </select>
-                  </div>
-
-                  <div className="export-field">
-                    <label className="export-label" htmlFor="export-fps">
-                      Tốc độ khung hình
-                    </label>
-                    <select
-                      id="export-fps"
-                      className="export-select"
-                      value={fps}
-                      onChange={(e) => setFps(e.target.value)}
-                    >
-                      <option value="">Giữ nguyên</option>
-                      <option value="24">24 fps</option>
-                      <option value="25">25 fps</option>
-                      <option value="30">30 fps</option>
-                      <option value="50">50 fps</option>
-                      <option value="60">60 fps</option>
-                    </select>
-                  </div>
-
-                  <div className="export-field">
-                    <label className="export-label" htmlFor="export-bitrate">
-                      Bit rate
-                    </label>
-                    <select
-                      id="export-bitrate"
-                      className="export-select"
-                      value={bitrateKbps}
-                      onChange={(e) => setBitrateKbps(e.target.value)}
-                    >
-                      <option value="">Đề xuất (theo Chất lượng)</option>
-                      <option value="24000">Rất cao — 24 Mbps</option>
-                      <option value="16000">Cao — 16 Mbps</option>
-                      <option value="8000">Vừa — 8 Mbps</option>
-                      <option value="4000">Thấp — 4 Mbps</option>
-                    </select>
-                  </div>
-
-                  <div className="export-field">
-                    <label className="export-label" htmlFor="export-codec">
-                      Codec
-                    </label>
-                    <select
-                      id="export-codec"
-                      className="export-select"
-                      value={codec}
-                      onChange={(e) => setCodec(e.target.value as 'h264' | 'hevc')}
-                    >
-                      <option value="h264">H.264 (mở được trên mọi máy)</option>
-                      <option value="hevc">HEVC / H.265 (file nhỏ hơn)</option>
-                    </select>
-                  </div>
-
-                  <div className="export-field">
-                    <label className="export-label" htmlFor="export-format">
-                      Định dạng
-                    </label>
-                    <select
-                      id="export-format"
-                      className="export-select"
-                      value={container}
-                      onChange={(e) => setContainer(e.target.value as 'mp4' | 'mov' | 'mkv')}
-                    >
-                      <option value="mp4">MP4</option>
-                      <option value="mov">MOV</option>
-                      <option value="mkv">MKV</option>
-                    </select>
+              {exportMode === 'audio_only' && !isBatchMode ? (
+                <div className="export-encode">
+                  <span className="export-label" style={{ textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: 10 }}>
+                    Tùy chọn xuất Audio
+                  </span>
+                  <div className="export-grid">
+                    <div className="export-field">
+                      <label className="export-label" htmlFor="export-audio-format">Định dạng âm thanh</label>
+                      <select
+                        id="export-audio-format"
+                        className="export-select"
+                        value={audioFormat}
+                        onChange={(e) => setAudioFormat(e.target.value as 'mp3' | 'wav' | 'flac' | 'm4a')}
+                      >
+                        <option value="mp3">MP3 — 192 kbps (nhẹ, phổ biến)</option>
+                        <option value="wav">WAV — PCM 16-bit (dựng Premiere/CapCut)</option>
+                        <option value="flac">FLAC — Lossless</option>
+                        <option value="m4a">M4A — AAC 192 kbps</option>
+                      </select>
+                    </div>
+                    <div className="export-field">
+                      <label className="export-label" htmlFor="export-audio-scope">Nguồn âm thanh</label>
+                      <select
+                        id="export-audio-scope"
+                        className="export-select"
+                        value={audioScope}
+                        onChange={(e) => setAudioScope(e.target.value as 'mix' | 'tts_only')}
+                      >
+                        <option value="mix">Bản mix đầy đủ (Nền + BGM + TTS)</option>
+                        <option value="tts_only">Chỉ giọng đọc thuyết minh (TTS)</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div id="export-encode-group" className="export-encode">
+                    <span className="export-label" style={{ textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: 10 }}>
+                      Thông số xuất
+                    </span>
+                    <div className="export-grid">
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-resolution">
+                          Độ phân giải
+                        </label>
+                        <select
+                          id="export-resolution"
+                          className="export-select"
+                          value={resolutionH}
+                          onChange={(e) => setResolutionH(e.target.value)}
+                        >
+                          <option value="">Giữ nguyên (như video gốc)</option>
+                          <option value="2160">4K — 2160p</option>
+                          <option value="1440">2K — 1440p</option>
+                          <option value="1080">Full HD — 1080p</option>
+                          <option value="720">HD — 720p</option>
+                          <option value="480">SD — 480p</option>
+                        </select>
+                      </div>
 
-              <div className="export-checks">
-                <label className="export-check">
-                  <input
-                    id="export-burn-subtitles"
-                    type="checkbox"
-                    checked={burnSubtitles}
-                    onChange={(e) => setBurnSubtitles(e.target.checked)}
-                  />
-                  <span>Ghi phụ đề vào video</span>
-                </label>
-                <label className="export-check">
-                  <input
-                    id="export-burn-overlays"
-                    type="checkbox"
-                    checked={burnOverlays}
-                    onChange={(e) => setBurnOverlays(e.target.checked)}
-                  />
-                  <span>Ghi lớp phủ vào video</span>
-                </label>
-              </div>
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-fps">
+                          Tốc độ khung hình
+                        </label>
+                        <select
+                          id="export-fps"
+                          className="export-select"
+                          value={fps}
+                          onChange={(e) => setFps(e.target.value)}
+                        >
+                          <option value="">Giữ nguyên</option>
+                          <option value="24">24 fps</option>
+                          <option value="25">25 fps</option>
+                          <option value="30">30 fps</option>
+                          <option value="50">50 fps</option>
+                          <option value="60">60 fps</option>
+                        </select>
+                      </div>
+
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-bitrate">
+                          Bit rate
+                        </label>
+                        <select
+                          id="export-bitrate"
+                          className="export-select"
+                          value={bitrateKbps}
+                          onChange={(e) => setBitrateKbps(e.target.value)}
+                        >
+                          <option value="">Đề xuất (theo Chất lượng)</option>
+                          <option value="24000">Rất cao — 24 Mbps</option>
+                          <option value="16000">Cao — 16 Mbps</option>
+                          <option value="8000">Vừa — 8 Mbps</option>
+                          <option value="4000">Thấp — 4 Mbps</option>
+                        </select>
+                      </div>
+
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-codec">
+                          Codec
+                        </label>
+                        <select
+                          id="export-codec"
+                          className="export-select"
+                          value={codec}
+                          onChange={(e) => setCodec(e.target.value as 'h264' | 'hevc')}
+                        >
+                          <option value="h264">H.264 (mở được trên mọi máy)</option>
+                          <option value="hevc">HEVC / H.265 (file nhỏ hơn)</option>
+                        </select>
+                      </div>
+
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-encoder-pref">
+                          Bộ mã hóa (GPU / CPU)
+                        </label>
+                        <select
+                          id="export-encoder-pref"
+                          className="export-select"
+                          value={encoderPref}
+                          onChange={(e) => setEncoderPref(e.target.value as 'auto' | 'nvenc' | 'qsv' | 'amf' | 'cpu')}
+                        >
+                          <option value="auto">Tự động (ưu tiên GPU khả dụng)</option>
+                          {availableEncoders.map((enc) => (
+                            <option key={enc.id} value={enc.id} disabled={!enc.available}>
+                              {enc.label}{enc.available ? '' : ' (không khả dụng)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="export-field">
+                        <label className="export-label" htmlFor="export-format">
+                          Định dạng
+                        </label>
+                        <select
+                          id="export-format"
+                          className="export-select"
+                          value={container}
+                          onChange={(e) => setContainer(e.target.value as 'mp4' | 'mov' | 'mkv')}
+                        >
+                          <option value="mp4">MP4</option>
+                          <option value="mov">MOV</option>
+                          <option value="mkv">MKV (hỗ trợ softsub ASS giữ style)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="export-checks" style={{ display: 'grid', gridTemplateColumns: '1fr auto', alignItems: 'center', gap: 12 }}>
+                    <div className="export-field" style={{ margin: 0 }}>
+                      <label className="export-label" htmlFor="export-subtitle-mode">Chế độ phụ đề</label>
+                      <select
+                        id="export-subtitle-mode"
+                        className="export-select"
+                        value={subtitleMode}
+                        onChange={(e) => setSubtitleMode(e.target.value as 'burn' | 'soft' | 'both' | 'none')}
+                      >
+                        <option value="burn">Ghi cứng vào video (Hardsub)</option>
+                        <option value="soft">Nhúng bật/tắt (Softsub — {container === 'mkv' ? 'ASS' : 'mov_text'})</option>
+                        <option value="both">Cả hai (Hardsub + Softsub)</option>
+                        <option value="none">Không xuất phụ đề</option>
+                      </select>
+                    </div>
+                    <label className="export-check" style={{ marginTop: 16 }}>
+                      <input
+                        id="export-burn-overlays"
+                        type="checkbox"
+                        checked={burnOverlays}
+                        onChange={(e) => setBurnOverlays(e.target.checked)}
+                      />
+                      <span>Ghi lớp phủ</span>
+                    </label>
+                  </div>
+                </>
+              )}
             </div>
 
             <footer id="export-options-footer" className="export-footer">

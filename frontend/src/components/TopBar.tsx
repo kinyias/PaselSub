@@ -13,7 +13,7 @@ interface TopBarProps {
   onCloseVideo: () => void;
   onResetEdits: () => void;
   onSaveProject: () => void;
-  onExportSubs: (format: 'srt' | 'vtt', lang: 'translation' | 'original', scope?: 'current' | 'all') => void;
+  onExportSubs: (format: 'srt' | 'vtt' | 'ass', lang: 'translation' | 'original', scope?: 'current' | 'all') => void;
   onOpenExport: (scope?: 'current' | 'all') => void;
   onOpenSettings: () => void;
   onOpenLogs: () => void;
@@ -272,6 +272,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                   { fmt: 'srt', lang: 'original', label: 'SRT — bản gốc' },
                   { fmt: 'vtt', lang: 'translation', label: 'VTT — bản dịch' },
                   { fmt: 'vtt', lang: 'original', label: 'VTT — bản gốc' },
+                  { fmt: 'ass', lang: 'translation', label: 'ASS (giữ style) — dịch' },
+                  { fmt: 'ass', lang: 'original', label: 'ASS (giữ style) — gốc' },
                 ] as const
               ).map((opt) => (
                 <button

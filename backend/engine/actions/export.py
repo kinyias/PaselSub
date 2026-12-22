@@ -39,6 +39,7 @@ from ..video.encoder import (
     probe_alimiter_caps,
     probe_duration,
     probe_media_info,
+    resolve_video_encoder,
     run_ffmpeg_with_progress,
 )
 from ..video.exporter import FfmpegExporter
@@ -472,22 +473,43 @@ def export_video(
                 f"(ví dụ: {os.path.basename(missing_paths[0])}). Các đoạn đó sẽ không có tiếng."
             )
 
+    is_audio_only = opts.get("exportMode") == "audio_only"
+    audio_scope = opts.get("audioScope") or "mix"
+    subtitle_mode = opts.get("subtitleMode") or ("burn" if opts["burnSubtitles"] else "none")
+    burn_subtitles_flag = (not is_audio_only) and subtitle_mode in ("burn", "both")
+    embed_soft_sub = (not is_audio_only) and subtitle_mode in ("soft", "both")
+
     ass_path: str | None = None
-    if burn_segs:
-        map_t = (lambda t: map_original_to_new(plan["pieces"], t)) if plan else (lambda t: t / speed)
-        ass_segs = [
-            {**s, "startTime": map_t(s["startTime"]), "endTime": map_t(s["endTime"])}
-            for s in burn_segs
-            if s and str(subtitle_text_of_seg(s)).strip()
-        ]
-        if ass_segs:
-            ass_path = os.path.join(get_temp_dir(settings), f"ag_subs_{unique_temp_token()}.ass")
-            try:
-                generate_ass_file(ass_segs, out_w, out_h, ass_path, fonts_dir=data.get("fontsDir") or None)
-            except Exception:
-                _cleanup_paths([premixed_path, ass_path])
-                raise
-            send_log(f"[Export] Rendering {len(ass_segs)} captions as a libass subtitle track.")
+    soft_sub_path: str | None = None
+    map_t = (lambda t: map_original_to_new(plan["pieces"], t)) if plan else (lambda t: t / speed)
+    mapped_sub_segs = [
+        {**s, "startTime": map_t(s["startTime"]), "endTime": map_t(s["endTime"])}
+        for s in segs_with_dur
+        if s and str(subtitle_text_of_seg(s)).strip()
+    ]
+    if burn_subtitles_flag and mapped_sub_segs:
+        ass_path = os.path.join(get_temp_dir(settings), f"ag_subs_{unique_temp_token()}.ass")
+        try:
+            generate_ass_file(mapped_sub_segs, out_w, out_h, ass_path, fonts_dir=data.get("fontsDir") or None)
+        except Exception:
+            _cleanup_paths([premixed_path, ass_path])
+            raise
+        send_log(f"[Export] Rendering {len(mapped_sub_segs)} captions as a libass subtitle track.")
+
+    if embed_soft_sub and mapped_sub_segs:
+        if opts["container"] == "mkv":
+            if ass_path:
+                soft_sub_path = ass_path
+            else:
+                soft_sub_path = os.path.join(get_temp_dir(settings), f"ag_soft_{unique_temp_token()}.ass")
+                generate_ass_file(mapped_sub_segs, out_w, out_h, soft_sub_path, fonts_dir=data.get("fontsDir") or None)
+        else:
+            from service.project_store import generate_srt_content
+
+            soft_sub_path = os.path.join(get_temp_dir(settings), f"ag_soft_{unique_temp_token()}.srt")
+            with open(soft_sub_path, "w", encoding="utf-8") as sf:
+                sf.write(generate_srt_content(mapped_sub_segs, use_translation=True))
+        send_log(f"[Export] Embedding soft subtitle track ({os.path.basename(soft_sub_path)}).")
 
     target_w: int | None = None
     target_h: int | None = None
@@ -507,10 +529,19 @@ def export_video(
         _cleanup_paths([premixed_path, ass_path])
         raise RuntimeError("File nền tách vocal không tồn tại — hãy tách vocal lại rồi xuất.")
 
+    eff_video_vol = 0.0 if (is_audio_only and audio_scope == "tts_only") else opts["videoVolume"]
+    eff_bgm_path = None if (is_audio_only and audio_scope == "tts_only") else (
+        opts.get("bgmPath") if (opts.get("bgmPath") and os.path.exists(opts["bgmPath"])) else None
+    )
+    eff_has_audio = (
+        False if (is_audio_only and audio_scope == "tts_only")
+        else (True if opts["backgroundAudioPath"] else media_info["hasAudio"])
+    )
+
     emit_stage("graph")
     graph = exporter.build_filter_graph(
-        burn_segs,
-        burn_overlays,
+        burn_segs if burn_subtitles_flag else [],
+        [] if is_audio_only else burn_overlays,
         speed,
         out_w,
         out_h,
@@ -518,20 +549,20 @@ def export_video(
         {
             "composition": composition,
             "sourceDurationSec": media_info["duration"] if math.isfinite(media_info["duration"]) else None,
-            "videoVolume": opts["videoVolume"],
+            "videoVolume": eff_video_vol,
             "ttsVolume": opts["ttsVolume"],
             "videoSegments": video_segments,
-            "backgroundAudioPath": opts["backgroundAudioPath"],
-            "bgmPath": opts.get("bgmPath") if (opts.get("bgmPath") and os.path.exists(opts["bgmPath"])) else None,
+            "backgroundAudioPath": None if (is_audio_only and audio_scope == "tts_only") else opts["backgroundAudioPath"],
+            "bgmPath": eff_bgm_path,
             "bgmVolume": opts.get("bgmVolume", 0.25),
             "bgmLoop": opts.get("bgmLoop", True),
             "autoDucking": opts.get("autoDucking", False),
             "duckingStrength": opts.get("duckingStrength", "medium"),
-            "hasAudio": True if opts["backgroundAudioPath"] else media_info["hasAudio"],
+            "hasAudio": eff_has_audio,
             "audioSegments": audio_segs,
             "fitMode": opts["fitMode"],
             "expectedDuration": predicted_dur,
-            "subtitlesAssPath": ass_path,
+            "subtitlesAssPath": ass_path if burn_subtitles_flag else None,
             "syncSegments": segs_with_dur,
             "fontsDir": data.get("fontsDir") or None,
             "tempDir": get_temp_dir(settings),
@@ -545,8 +576,10 @@ def export_video(
     )
 
     ff_args = ["-y", "-i", str(source_video)]
+    input_count = 1
     for tp in graph.get("ttsAudioPaths") or []:
         ff_args.extend(["-i", tp])
+        input_count += 1
 
     media_inputs = graph.get("mediaInputs") or []
     for mi in media_inputs:
@@ -556,12 +589,14 @@ def export_video(
             else:
                 ff_args.extend(["-loop", "1"])
         ff_args.extend(["-i", mi["path"]])
+        input_count += 1
     if media_inputs:
         send_log(f"[Export] Burning {len(media_inputs)} imported media overlay(s) into the video.")
 
     bg_in = graph.get("backgroundAudioInput")
     if bg_in and bg_in.get("path"):
         ff_args.extend(["-i", bg_in["path"]])
+        input_count += 1
         send_log("[Export] Dùng nền tách vocal thay track âm thanh gốc.")
 
     bgm_in = graph.get("bgmAudioInput")
@@ -570,15 +605,28 @@ def export_video(
             ff_args.extend(["-stream_loop", "-1", "-i", bgm_in["path"]])
         else:
             ff_args.extend(["-i", bgm_in["path"]])
+        input_count += 1
         send_log(f"[Export] Trộn nhạc nền BGM: {os.path.basename(bgm_in['path'])}")
 
-    filter_complex = graph["filterComplex"]
-    if graph.get("audioFilterComplex"):
-        filter_complex += "; " + graph["audioFilterComplex"]
+    soft_sub_input_idx: int | None = None
+    if soft_sub_path and os.path.exists(soft_sub_path):
+        soft_sub_input_idx = input_count
+        ff_args.extend(["-i", soft_sub_path])
+        input_count += 1
+
+    if is_audio_only:
+        filter_complex = graph.get("audioFilterComplex") or ""
+        if not filter_complex:
+            _cleanup_paths([premixed_path, ass_path, soft_sub_path])
+            raise RuntimeError("Không có track âm thanh nào để xuất audio.")
+    else:
+        filter_complex = graph["filterComplex"]
+        if graph.get("audioFilterComplex"):
+            filter_complex += "; " + graph["audioFilterComplex"]
 
     extra_ov_temps = list(graph.get("extraTempFiles") or [])
     filter_script_path = os.path.join(get_temp_dir(settings), f"ag_filter_{unique_temp_token()}.txt")
-    all_temps = [filter_script_path, premixed_path, ass_path, *extra_ov_temps]
+    all_temps = [filter_script_path, premixed_path, ass_path, soft_sub_path, *extra_ov_temps]
     try:
         with open(filter_script_path, "w", encoding="utf-8") as f:
             f.write(filter_complex)
@@ -586,7 +634,52 @@ def export_video(
         _cleanup_paths(all_temps)
         raise
 
-    ff_args.extend(["-filter_complex_script", filter_script_path, "-map", "[vout]"])
+    ff_args.extend(["-filter_complex_script", filter_script_path])
+    if is_audio_only:
+        ff_args.extend(["-map", "[aout]", "-vn"])
+        a_fmt = opts.get("audioFormat") or "mp3"
+        if a_fmt == "wav":
+            ff_args.extend(["-c:a", "pcm_s16le"])
+        elif a_fmt == "flac":
+            ff_args.extend(["-c:a", "flac"])
+        elif a_fmt == "m4a":
+            ff_args.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+        else:
+            ff_args.extend(["-c:a", "libmp3lame", "-b:a", "192k"])
+        if predicted_dur > 0:
+            ff_args.extend(["-t", f"{predicted_dur:.3f}"])
+        ff_args.extend(["-progress", "pipe:1", "-nostats"])
+        part_path = _part_output_path(output_file_path)
+        ff_args.append(part_path)
+        extra_cleanup = [p for p in (premixed_path, ass_path, soft_sub_path, *extra_ov_temps) if p]
+        emit_stage("encode")
+        send_log(f"[Export] Exporting audio-only ({a_fmt.upper()}, scope={audio_scope})...")
+        run_ffmpeg_with_progress(
+            ffmpeg_bin,
+            ff_args,
+            op_id=opts["opId"],
+            output_file_path=part_path,
+            filter_script_path=filter_script_path,
+            expected_duration=predicted_dur,
+            extra_cleanup_paths=extra_cleanup,
+            encoder_label=f"Audio ({a_fmt.upper()})",
+            log_fn=send_log,
+            event_fn=send_event,
+        )
+        try:
+            os.replace(part_path, output_file_path)
+        except OSError as exc:
+            _cleanup_paths([part_path])
+            raise RuntimeError(f"Không ghi được file audio đích: {exc}") from exc
+        return {
+            "success": True,
+            "opId": opts["opId"],
+            "outputFilePath": output_file_path,
+            "projectDurationSec": project_dur,
+            "outputDurationSec": predicted_dur,
+        }
+
+    ff_args.extend(["-map", "[vout]"])
     produces_a = graph.get("producesAudioOut")
     if produces_a is not None:
         has_aout = bool(produces_a)
@@ -599,8 +692,17 @@ def export_video(
     else:
         ff_args.extend(["-map", "0:a?"])
 
+    if soft_sub_input_idx is not None:
+        sub_codec = "ass" if opts["container"] == "mkv" else "mov_text"
+        ff_args.extend([
+            "-map", f"{soft_sub_input_idx}:0",
+            "-c:s", sub_codec,
+            "-metadata:s:s:0", "language=vie",
+            "-disposition:s:0", "default",
+        ])
+
     try:
-        encoder = detect_video_encoder(ffmpeg_bin, opts["codec"])
+        encoder = resolve_video_encoder(ffmpeg_bin, opts["codec"], opts.get("encoderPref", "auto"))
         enc_idx = len(ff_args)
         enc_args = build_video_encoder_args(encoder["name"], opts["crf"], opts["preset"], opts["bitrateKbps"])
     except Exception:
@@ -620,7 +722,7 @@ def export_video(
 
     part_path = _part_output_path(output_file_path)
     ff_args.append(part_path)
-    extra_cleanup = [p for p in (premixed_path, ass_path, *extra_ov_temps) if p]
+    extra_cleanup = [p for p in (premixed_path, ass_path, soft_sub_path, *extra_ov_temps) if p]
 
     final_w = target_w if (target_w and target_h) else out_w
     final_h = target_h if (target_w and target_h) else out_h

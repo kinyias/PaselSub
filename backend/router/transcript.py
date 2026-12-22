@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 
 from core.ws_manager import ws_manager
 from engine.tts.voice_registry import get_all_voices
+from engine.video.ass_generator import generate_ass
 from engine.video.color_presets import COLOR_FILTER_PRESETS_DATA
 from service.dialog_service import (
     open_folder_dialog,
@@ -161,6 +162,34 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as exc:
         logger.error("WebSocket error: %s", exc)
         ws_manager.disconnect(websocket)
+
+
+@router.post("/generate-ass")
+async def generate_ass_endpoint(body: Dict[str, Any]):
+    segments = body.get("segments") or []
+    width = int(body.get("width") or 1920)
+    height = int(body.get("height") or 1080)
+    lang = str(body.get("lang") or "translation").lower()
+    prepared = []
+    for s in segments:
+        if not isinstance(s, dict):
+            continue
+        if lang == "original":
+            orig = str(s.get("text") or "").strip()
+            prepared.append({**s, "translation": orig, "subtitleText": orig, "dubbingText": orig})
+        else:
+            prepared.append(s)
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    fonts_dir = None
+    for cand in (
+        os.path.join(base_dir, "frontend", "public", "fonts"),
+        os.path.join(base_dir, "frontend", "dist", "fonts"),
+    ):
+        if os.path.isdir(cand):
+            fonts_dir = cand
+            break
+    content = generate_ass(prepared, width, height, fonts_dir=fonts_dir)
+    return {"content": content}
 
 
 @router.get("/color-presets")

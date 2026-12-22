@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from core.action_runner import ActionCancelledError, ActionError, cancel_action, run_action
 from core.ws_manager import ws_manager
+from engine.video.encoder import list_available_encoders
 from service.setting import load_transcript_settings
 
 logger = logging.getLogger("router_export")
@@ -85,6 +86,11 @@ class ExportRequest(BaseModel):
     videoVolume: Optional[float] = 0.2
     ttsVolume: Optional[float] = 2.5
     burnSubtitles: Optional[bool] = True
+    subtitleMode: Optional[str] = None  # "burn" | "soft" | "both" | "none"
+    exportMode: Optional[str] = "video"  # "video" | "audio_only"
+    audioFormat: Optional[str] = "mp3"  # "mp3" | "wav" | "flac" | "m4a"
+    audioScope: Optional[str] = "mix"  # "mix" | "tts_only"
+    encoderPref: Optional[str] = "auto"  # "auto" | "nvenc" | "qsv" | "amf" | "cpu"
     burnOverlays: Optional[bool] = True
     allowInfeasible: Optional[bool] = False
     ffmpegBinPath: Optional[str] = "ffmpeg"
@@ -109,6 +115,13 @@ class ExportResponse(BaseModel):
     outputFilePath: str
     message: Optional[str] = "Export completed successfully"
     cancelled: Optional[bool] = False
+
+
+@router.get("/export-encoders")
+async def api_export_encoders(codec: str = "h264"):
+    settings = load_transcript_settings()
+    ffmpeg_bin = settings.get("ffmpegPath") or "ffmpeg"
+    return {"codec": codec, "encoders": list_available_encoders(ffmpeg_bin, codec)}
 
 
 @router.post("/export-video", response_model=ExportResponse)
@@ -180,6 +193,11 @@ async def api_export_video(req_payload: Union[ExportRequest, Dict[str, Any]]):
         "autoDucking": req.get("autoDucking", False),
         "duckingStrength": req.get("duckingStrength") or "medium",
         "burnSubtitles": req.get("burnSubtitles", True),
+        "subtitleMode": req.get("subtitleMode"),
+        "exportMode": req.get("exportMode") or "video",
+        "audioFormat": req.get("audioFormat") or "mp3",
+        "audioScope": req.get("audioScope") or "mix",
+        "encoderPref": req.get("encoderPref") or "auto",
         "burnOverlays": req.get("burnOverlays", True),
         "allowInfeasible": req.get("allowInfeasible", False),
         "outputFilePath": output_path,

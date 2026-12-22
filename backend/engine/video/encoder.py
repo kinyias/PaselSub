@@ -232,6 +232,78 @@ def detect_video_encoder(ffmpeg_bin: str, codec: str = "h264") -> dict[str, str]
     return chosen
 
 
+_ENC_LIST_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def list_available_encoders(ffmpeg_bin: str, codec: str = "h264") -> list[dict[str, Any]]:
+    """Probe and return available hardware/CPU encoders for the given codec."""
+    c = "hevc" if codec == "hevc" else "h264"
+    key = (ffmpeg_bin or "ffmpeg", c)
+    now = time.time()
+    cached = _ENC_LIST_CACHE.get(key)
+    if cached and (now - cached[0]) < 3600:
+        return cached[1]
+
+    if c == "hevc":
+        candidates = [
+            {"id": "nvenc", "name": "hevc_nvenc", "label": "NVIDIA GPU (NVENC HEVC)", "isGpu": True},
+            {"id": "qsv", "name": "hevc_qsv", "label": "Intel GPU (QuickSync HEVC)", "isGpu": True},
+            {"id": "amf", "name": "hevc_amf", "label": "AMD GPU (AMF HEVC)", "isGpu": True},
+            {"id": "cpu", "name": "libx265", "label": "CPU (libx265)", "isGpu": False},
+        ]
+    else:
+        candidates = [
+            {"id": "nvenc", "name": "h264_nvenc", "label": "NVIDIA GPU (NVENC H.264)", "isGpu": True},
+            {"id": "qsv", "name": "h264_qsv", "label": "Intel GPU (QuickSync H.264)", "isGpu": True},
+            {"id": "amf", "name": "h264_amf", "label": "AMD GPU (AMF H.264)", "isGpu": True},
+            {"id": "cpu", "name": "libx264", "label": "CPU (libx264)", "isGpu": False},
+        ]
+
+    out: list[dict[str, Any]] = []
+    for cand in candidates:
+        avail = not cand["isGpu"]
+        if cand["isGpu"]:
+            try:
+                _probe_encoder(ffmpeg_bin, cand["name"])
+                avail = True
+            except Exception:
+                avail = False
+        out.append({**cand, "available": avail})
+
+    _ENC_LIST_CACHE[key] = (now, out)
+    return out
+
+
+def resolve_video_encoder(
+    ffmpeg_bin: str,
+    codec: str = "h264",
+    encoder_pref: str = "auto",
+) -> dict[str, str]:
+    """Resolve explicit encoder preference (`auto | nvenc | qsv | amf | cpu`)."""
+    c = "hevc" if codec == "hevc" else "h264"
+    pref = str(encoder_pref or "auto").strip().lower()
+    if pref == "auto":
+        return detect_video_encoder(ffmpeg_bin, c)
+    if pref == "cpu":
+        sw = "libx265" if c == "hevc" else "libx264"
+        return {"name": sw, "label": f"CPU ({sw}, all cores)"}
+    enc_map = {
+        "nvenc": ("hevc_nvenc" if c == "hevc" else "h264_nvenc", f"NVIDIA GPU (NVENC, {c.upper()})"),
+        "qsv": ("hevc_qsv" if c == "hevc" else "h264_qsv", f"Intel GPU (QuickSync, {c.upper()})"),
+        "amf": ("hevc_amf" if c == "hevc" else "h264_amf", f"AMD GPU (AMF, {c.upper()})"),
+    }
+    if pref not in enc_map:
+        return detect_video_encoder(ffmpeg_bin, c)
+    name, label = enc_map[pref]
+    try:
+        _probe_encoder(ffmpeg_bin, name)
+        return {"name": name, "label": label}
+    except Exception as exc:
+        raise RuntimeError(
+            f"Bộ mã hóa GPU {label} không khả dụng trên máy này. Hãy chọn Tự động hoặc CPU."
+        ) from exc
+
+
 def build_video_encoder_args(
     encoder_name: str,
     crf: int,

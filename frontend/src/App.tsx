@@ -2367,11 +2367,15 @@ export default function App() {
   );
 
   const handleExportSubs = async (
-    format: 'srt' | 'vtt',
+    format: 'srt' | 'vtt' | 'ass',
     lang: 'translation' | 'original',
     scope: 'current' | 'all' = 'current',
   ) => {
     if (scope === 'all' && batchSession.active && batchSession.videos.length > 0) {
+      if (format === 'ass') {
+        message.info('Xuất hàng loạt ASS hiện chưa hỗ trợ — hãy chọn SRT/VTT hoặc xuất ASS cho video đang mở.');
+        return;
+      }
       try {
         const dlg = await api.openFolderDialog();
         if (!dlg.dirPath) return;
@@ -2382,7 +2386,23 @@ export default function App() {
       return;
     }
     if (segments.length === 0) return;
-    const text = exportSubtitlesText(segments, format, lang);
+    let text = '';
+    if (format === 'ass') {
+      try {
+        const res = await api.generateAssContent({
+          segments,
+          width: mediaInfo?.width || 1920,
+          height: mediaInfo?.height || 1080,
+          lang,
+        });
+        text = res.content;
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : 'Không tạo được file ASS.');
+        return;
+      }
+    } else {
+      text = exportSubtitlesText(segments, format, lang);
+    }
     try {
       const dlg = await api.saveSubtitlesDialog();
       if (dlg.filePath) {

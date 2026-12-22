@@ -367,6 +367,17 @@ export const api = {
     }>('/api/transcript/verify-dubbing-fit', payload),
 
   // Export & Pipeline
+  getExportEncoders: (codec: 'h264' | 'hevc' = 'h264') =>
+    reqJson<{
+      codec: string;
+      encoders: Array<{ id: string; name: string; label: string; available: boolean; isGpu: boolean }>;
+    }>(`/api/transcript/export-encoders?codec=${codec}`),
+  generateAssContent: (payload: {
+    segments: Segment[];
+    width?: number;
+    height?: number;
+    lang?: 'translation' | 'original';
+  }) => postJson<{ content: string }>('/api/transcript/generate-ass', payload),
   exportVideo: (payload: Record<string, unknown>) =>
     postJson<{ success: boolean; opId: string; outputFilePath: string; cancelled?: boolean }>(
       '/api/transcript/export-video',

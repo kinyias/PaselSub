@@ -278,6 +278,24 @@ def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> di
     if duck_strength not in ("light", "medium", "strong"):
         duck_strength = "medium"
 
+    raw_enc_pref = str(data.get("encoderPref") or "auto").strip().lower()
+    encoder_pref = raw_enc_pref if raw_enc_pref in ("auto", "nvenc", "qsv", "amf", "cpu") else "auto"
+
+    raw_sub_mode = str(data.get("subtitleMode") or "").strip().lower()
+    if raw_sub_mode in ("burn", "soft", "both", "none"):
+        subtitle_mode = raw_sub_mode
+    else:
+        subtitle_mode = "burn" if data.get("burnSubtitles") is not False else "none"
+
+    raw_exp_mode = str(data.get("exportMode") or "video").strip().lower()
+    export_mode = "audio_only" if raw_exp_mode == "audio_only" else "video"
+
+    raw_a_fmt = str(data.get("audioFormat") or "mp3").strip().lower()
+    audio_format = raw_a_fmt if raw_a_fmt in ("mp3", "wav", "flac", "m4a") else "mp3"
+
+    raw_a_scope = str(data.get("audioScope") or "mix").strip().lower()
+    audio_scope = "tts_only" if raw_a_scope == "tts_only" else "mix"
+
     return {
         "opId": data.get("opId") or f"export_{int(time.time() * 1000)}",
         "fitMode": fit if fit in fit_modes else "natural_flow",
@@ -288,9 +306,14 @@ def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> di
         "bitrateKbps": bitrate if 500 <= bitrate <= 200_000 else None,
         "codec": codec if codec in codecs else "h264",
         "container": container if container in containers else "mp4",
+        "encoderPref": encoder_pref,
         "videoVolume": to_finite_float(data.get("videoVolume"), to_finite_float(settings.get("videoVolume"), 1.0)),
         "ttsVolume": to_finite_float(data.get("ttsVolume"), to_finite_float(settings.get("ttsVolume"), 1.5)),
-        "burnSubtitles": data.get("burnSubtitles") is not False,
+        "burnSubtitles": subtitle_mode in ("burn", "both"),
+        "subtitleMode": subtitle_mode,
+        "exportMode": export_mode,
+        "audioFormat": audio_format,
+        "audioScope": audio_scope,
         "burnOverlays": data.get("burnOverlays") is not False,
         "background": _sanitize_background(data.get("background")),
         "videoTransform": _sanitize_video_transform(data.get("videoTransform")),
