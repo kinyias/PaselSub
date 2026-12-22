@@ -1908,10 +1908,6 @@ select option:checked {
   cursor: col-resize;
 }
 
-#timeline-scroll-container {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
-}
 #timeline-scroll-container::-webkit-scrollbar {
   width: 5px;
   height: 0;
