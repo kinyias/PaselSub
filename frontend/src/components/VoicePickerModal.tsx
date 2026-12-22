@@ -27,11 +27,14 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [engine, setEngine] = useState('all');
-  const [lang, setLang] = useState('all');
+  const [lang, setLang] = useState('vi');
   const [genderFilter, setGenderFilter] = useState<'all' | 'male' | 'female'>(initialGender);
 
   useEffect(() => {
-    if (open) setGenderFilter(initialGender);
+    if (open) {
+      setGenderFilter(initialGender);
+      setLang('vi');
+    }
   }, [open, initialGender]);
 
   const engines = useMemo(() => {
@@ -255,7 +258,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                   <div className="voice-card-top">
                     <div className="voice-avatar">
                       <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
-                        {v.engine === 'omnivoice' ? 'record_voice_over' : 'graphic_eq'}
+                        {v.userCreated ? 'record_voice_over' : 'graphic_eq'}
                       </span>
                     </div>
                     <div className="voice-card-title-wrap">

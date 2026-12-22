@@ -165,7 +165,6 @@ export const ENGINE_LABEL: Record<string, string> = {
   zalo: 'Zalo AI',
   minimax: 'MiniMax',
   siliconflow: 'SiliconFlow',
-  omnivoice: 'Clone',
   bv: 'CapCut',
   cci: 'CapCut QT',
 };

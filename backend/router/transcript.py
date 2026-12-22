@@ -226,7 +226,7 @@ async def get_transcript_voices():
                             "voiceId": uv_id,
                             "id": uv_id,
                             "label": uv.get("label") or uv.get("name") or uv_id,
-                            "engine": uv.get("engine") or "omnivoice",
+                            "engine": uv.get("engine") or "vieneu",
                             "userCreated": True,
                         })
     except Exception as exc:

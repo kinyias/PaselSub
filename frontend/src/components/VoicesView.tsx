@@ -26,7 +26,7 @@ export const VoicesView: React.FC<VoicesViewProps> = ({
   const [lang, setLang] = useState('all');
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneName, setCloneName] = useState('');
-  const [cloneEngine, setCloneEngine] = useState('omnivoice');
+  const [cloneEngine, setCloneEngine] = useState('vieneu');
   const [cloneRefText, setCloneRefText] = useState('');
   const [cloneFile, setCloneFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -249,7 +249,7 @@ export const VoicesView: React.FC<VoicesViewProps> = ({
                   <div className="voice-card-top">
                     <div className="voice-avatar">
                       <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
-                        {v.engine === 'omnivoice' ? 'record_voice_over' : 'graphic_eq'}
+                        {v.userCreated ? 'record_voice_over' : 'graphic_eq'}
                       </span>
                     </div>
                     <div className="voice-card-title-wrap">
@@ -370,7 +370,6 @@ export const VoicesView: React.FC<VoicesViewProps> = ({
                   value={cloneEngine}
                   onChange={(e) => setCloneEngine(e.target.value)}
                 >
-                  <option value="omnivoice">OmniVoice / Clone</option>
                   <option value="vieneu">VieNeu</option>
                 </select>
               </div>

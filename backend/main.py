@@ -201,7 +201,7 @@ async def create_user_voice(
     name: str = Form(...),
     ref_text: str = Form(""),
     ref_audio: UploadFile = File(None),
-    engine: str = Form("omnivoice"),
+    engine: str = Form("vieneu"),
 ):
     voices = _load_list_file(USER_VOICES_FILE)
     voice_id = f"{engine}:{int(time.time())}_{name.replace(' ', '_')}"
