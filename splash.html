@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PaselSub — Studio Phụ Đề &amp; Lồng Tiếng</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #070707;
+        --track: #1c1c1a;
+        --border: #232320;
+        --ink: #e9e9e7;
+        --ink-2: #cfcfcc;
+        --muted: #8f8f8b;
+        --faint: #5f5f5b;
+        --accent: #e2b451;
+        --accent-hi: #f0c869;
+        --accent-lo: #d69f3e;
+        --danger: #e5484d;
+        --font-ui: "Manrope", "Segoe UI", system-ui, -apple-system, sans-serif;
+        --font-mono: "Geist Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font-ui);
+        overflow: hidden;
+        user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .splash {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background:
+          radial-gradient(560px 360px at 50% 45%, rgba(226, 180, 81, 0.042), rgba(226, 180, 81, 0) 68%),
+          var(--bg);
+      }
+
+      .splash-inner {
+        width: min(360px, 84vw);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        animation: splash-enter 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      @keyframes splash-enter {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      .brand-mark {
+        width: 68px;
+        height: 68px;
+        border-radius: 16px;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        box-shadow: 0 18px 44px -18px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(226, 180, 81, 0.08);
+        background: #0b0b0a;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .brand-mark img {
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: cover;
+      }
+
+      .brand-wordmark {
+        margin: 18px 0 0;
+        font-size: 22px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        line-height: 1.1;
+        color: var(--ink);
+      }
+
+      .brand-wordmark span {
+        color: var(--accent);
+      }
+
+      .brand-tagline {
+        margin: 6px 0 0;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--muted);
+        letter-spacing: 0.01em;
+      }
+
+      .progress-block {
+        width: 100%;
+        margin-top: 34px;
+      }
+
+      .progress-track {
+        position: relative;
+        width: 100%;
+        height: 3px;
+        border-radius: 999px;
+        background: var(--track);
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        position: relative;
+        height: 100%;
+        width: 4%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent-lo), var(--accent), var(--accent-hi));
+        transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms ease;
+      }
+
+      .progress-fill::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0) 0%,
+          rgba(255, 255, 255, 0.38) 50%,
+          rgba(255, 255, 255, 0) 100%
+        );
+        transform: translateX(-100%);
+        animation: bar-sheen 1.8s ease-in-out infinite;
+      }
+
+      .splash.is-error .progress-fill {
+        background: var(--danger);
+      }
+
+      .splash.is-error .progress-fill::after {
+        animation: none;
+        opacity: 0;
+      }
+
+      @keyframes bar-sheen {
+        0% {
+          transform: translateX(-100%);
+        }
+        60%,
+        100% {
+          transform: translateX(180%);
+        }
+      }
+
+      .progress-meta {
+        margin-top: 12px;
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .status-text {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink-2);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .status-pct {
+        flex: none;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .status-hint {
+        min-height: 16px;
+        margin-top: 6px;
+        font-size: 11.5px;
+        color: var(--faint);
+        text-align: left;
+        opacity: 0;
+        transition: opacity 260ms ease;
+      }
+
+      .status-hint.visible {
+        opacity: 1;
+      }
+
+      .error-box {
+        display: none;
+        width: 100%;
+        margin-top: 16px;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .splash.is-error .error-box {
+        display: flex;
+      }
+
+      .splash.is-error .status-text {
+        color: #f08a8d;
+      }
+
+      .error-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn-retry {
+        appearance: none;
+        border: 1px solid rgba(226, 180, 81, 0.38);
+        background: rgba(226, 180, 81, 0.14);
+        color: var(--accent-hi);
+        font-family: var(--font-ui);
+        font-size: 12.5px;
+        font-weight: 600;
+        height: 32px;
+        padding: 0 18px;
+        border-radius: 7px;
+        cursor: pointer;
+        transition: background-color 150ms ease, border-color 150ms ease, transform 100ms ease;
+      }
+
+      .btn-retry:hover {
+        background: rgba(226, 180, 81, 0.22);
+        border-color: rgba(226, 180, 81, 0.56);
+      }
+
+      .btn-retry:active {
+        transform: translateY(1px);
+      }
+
+      .btn-retry:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .error-details {
+        width: 100%;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .error-details summary {
+        cursor: pointer;
+        text-align: center;
+        color: var(--faint);
+        list-style: none;
+        padding: 2px 0;
+      }
+
+      .error-details summary:hover {
+        color: var(--muted);
+      }
+
+      .error-pre {
+        margin: 8px 0 0;
+        padding: 10px 12px;
+        max-height: 120px;
+        overflow: auto;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #0f0f0e;
+        color: #b8b8b3;
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+
+      .splash-footer {
+        position: absolute;
+        bottom: 22px;
+        left: 0;
+        right: 0;
+        display: flex;
+        justify-content: center;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--faint);
+        letter-spacing: 0.03em;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .splash-inner,
+        .progress-fill::after {
+          animation: none !important;
+        }
+        .progress-fill,
+        .status-hint {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="splash" id="splash-root" aria-live="polite">
+      <div class="splash-inner">
+        <div class="brand-mark">
+          <img
+            id="brand-logo"
+            src="./frontend/public/logo-192.png"
+            alt="PaselSub"
+            onerror="this.style.display='none';document.getElementById('brand-logo-fallback').style.display='block';"
+          />
+          <svg
+            id="brand-logo-fallback"
+            style="display:none;width:44px;height:44px"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect x="14" y="10" width="7" height="44" rx="3.5" fill="#e2b451" />
+            <rect x="26" y="10" width="7" height="27" rx="3.5" fill="#e2b451" />
+            <rect x="38" y="14" width="7" height="19" rx="3.5" fill="#e2b451" />
+            <rect x="50" y="18" width="6" height="11" rx="3" fill="#e2b451" />
+            <rect x="26" y="42" width="29" height="6" rx="3" fill="#e2b451" />
+            <rect x="26" y="51" width="18" height="5" rx="2.5" fill="#e9e9e7" />
+          </svg>
+        </div>
+
+        <h1 class="brand-wordmark">PASEL<span>SUB</span></h1>
+        <p class="brand-tagline">Studio Phụ Đề &amp; Lồng Tiếng</p>
+
+        <div class="progress-block">
+          <div
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="4"
+            id="progress-track"
+          >
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+
+          <div class="progress-meta">
+            <span class="status-text" id="status-text">Đang mở ứng dụng...</span>
+            <span class="status-pct" id="status-pct">4%</span>
+          </div>
+
+          <div class="status-hint" id="status-hint"></div>
+
+          <div class="error-box" id="error-box">
+            <div class="error-actions">
+              <button type="button" class="btn-retry" id="retry-btn">Thử lại</button>
+            </div>
+            <details class="error-details" id="error-details" hidden>
+              <summary>Xem chi tiết kỹ thuật</summary>
+              <pre class="error-pre" id="error-pre"></pre>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="splash-footer">v1.0.0</div>
+    </main>
+
+    <script>
+      (function () {
+        var root = document.getElementById('splash-root');
+        var track = document.getElementById('progress-track');
+        var fill = document.getElementById('progress-fill');
+        var statusText = document.getElementById('status-text');
+        var statusPct = document.getElementById('status-pct');
+        var statusHint = document.getElementById('status-hint');
+        var errorDetails = document.getElementById('error-details');
+        var errorPre = document.getElementById('error-pre');
+        var retryBtn = document.getElementById('retry-btn');
+
+        var currentPct = 4;
+        var startedAt = Date.now();
+        var hasError = false;
+        var customHint = false;
+
+        function clamp(v) {
+          var n = Number(v);
+          if (!isFinite(n)) return currentPct;
+          return Math.max(0, Math.min(100, Math.round(n)));
+        }
+
+        function setProgress(pct, label, hint) {
+          hasError = false;
+          root.classList.remove('is-error');
+          var next = Math.max(currentPct, clamp(pct));
+          currentPct = next;
+          fill.style.width = next + '%';
+          track.setAttribute('aria-valuenow', String(next));
+          statusPct.textContent = next + '%';
+          if (typeof label === 'string' && label.length) {
+            statusText.textContent = label;
+          }
+          if (typeof hint === 'string' && hint.length) {
+            customHint = true;
+            statusHint.textContent = hint;
+            statusHint.classList.add('visible');
+          } else if (hint === '') {
+            customHint = false;
+            statusHint.textContent = '';
+            statusHint.classList.remove('visible');
+          }
+        }
+
+        function setError(title, detail) {
+          hasError = true;
+          root.classList.add('is-error');
+          statusText.textContent = title || 'Không thể khởi động máy chủ backend';
+          statusHint.textContent = 'Vui lòng thử khởi động lại hoặc xem chi tiết bên dưới.';
+          statusHint.classList.add('visible');
+          if (detail && String(detail).trim()) {
+            errorPre.textContent = String(detail).trim();
+            errorDetails.hidden = false;
+          } else {
+            errorDetails.hidden = true;
+          }
+        }
+
+        function reset() {
+          hasError = false;
+          customHint = false;
+          startedAt = Date.now();
+          currentPct = 4;
+          root.classList.remove('is-error');
+          fill.style.width = '4%';
+          track.setAttribute('aria-valuenow', '4');
+          statusPct.textContent = '4%';
+          statusText.textContent = 'Đang khởi động lại...';
+          statusHint.textContent = '';
+          statusHint.classList.remove('visible');
+          errorDetails.hidden = true;
+          errorPre.textContent = '';
+        }
+
+        retryBtn.addEventListener('click', function () {
+          reset();
+          if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.retry_startup === 'function') {
+            window.pywebview.api.retry_startup();
+          }
+        });
+
+        window.setInterval(function () {
+          if (hasError || customHint || currentPct >= 95) return;
+          var elapsed = (Date.now() - startedAt) / 1000;
+          if (elapsed > 4.5) {
+            statusHint.textContent = 'Khởi động lần đầu có thể mất vài giây...';
+            statusHint.classList.add('visible');
+          }
+        }, 500);
+
+        window.__PASELSUB_SPLASH__ = {
+          setProgress: setProgress,
+          setError: setError,
+          reset: reset,
+        };
+      })();
+    </script>
+  </body>
+</html>

@@ -21,6 +21,7 @@ import { PreviewCanvas } from './components/PreviewCanvas';
 import { RightPanel } from './components/RightPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutHelpModal } from './components/ShortcutHelpModal';
+import { StartupScreen } from './components/StartupScreen';
 import { TimelinePanel } from './components/TimelinePanel';
 import { TopBar } from './components/TopBar';
 import { VoicePickerModal } from './components/VoicePickerModal';
@@ -118,6 +119,28 @@ function resolveVoiceForSegment(
 
 export default function App() {
   const [activeView, setActiveView] = useState<ViewMode>('transcript');
+  const fromSplash = useMemo(
+    () => new URLSearchParams(window.location.search).get('splash') === '1',
+    [],
+  );
+  const [backendReady, setBackendReady] = useState(false);
+  const [bootState, setBootState] = useState<{
+    visible: boolean;
+    exiting: boolean;
+    pct: number;
+    label: string;
+    hint?: string;
+    error?: { title: string; detail?: string } | null;
+  }>(() => ({
+    visible: true,
+    exiting: false,
+    pct: fromSplash ? 90 : 12,
+    label: fromSplash ? 'Đang nạp cấu hình & kho giọng...' : 'Đang kết nối máy chủ backend...',
+    hint: '',
+    error: null,
+  }));
+  const bootRunIdRef = useRef(0);
+  const bootTimersRef = useRef<number[]>([]);
   const [settings, setSettings] = useState<AppSettings>({});
   const [voices, setVoices] = useState<VoiceItem[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
@@ -1018,10 +1041,116 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    api
-      .getSettings()
+  const clearBootTimers = useCallback(() => {
+    for (const id of bootTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    bootTimersRef.current = [];
+  }, []);
+
+  const runBootstrap = useCallback(async () => {
+    clearBootTimers();
+    const runId = ++bootRunIdRef.current;
+    const isStale = () => bootRunIdRef.current !== runId;
+
+    const withTimeout = <T,>(promise: Promise<T>, ms = 6000): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const tid = window.setTimeout(() => reject(new Error('timeout')), ms);
+        promise.then(
+          (val) => {
+            window.clearTimeout(tid);
+            resolve(val);
+          },
+          (err) => {
+            window.clearTimeout(tid);
+            reject(err);
+          },
+        );
+      });
+
+    const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+    const updateBoot = (pct: number, label: string, hint = '') => {
+      if (isStale()) return;
+      setBootState((prev) => ({
+        ...prev,
+        visible: true,
+        exiting: false,
+        pct: Math.max(prev.pct, pct),
+        label,
+        hint,
+        error: null,
+      }));
+    };
+
+    setBootState({
+      visible: true,
+      exiting: false,
+      pct: fromSplash ? 90 : 12,
+      label: fromSplash ? 'Đang nạp cấu hình & kho giọng...' : 'Đang kết nối máy chủ backend...',
+      hint: '',
+      error: null,
+    });
+
+    // Clean ?splash=1 so manual refresh runs the full health check cleanly.
+    if (window.location.search.includes('splash=1')) {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
+    }
+
+    // Wait for FastAPI /health before issuing workspace requests.
+    let healthy = false;
+    const deadline = Date.now() + 30000;
+    let attempt = 0;
+    let lastErr = '';
+    while (Date.now() < deadline) {
+      if (isStale()) return;
+      try {
+        await withTimeout(api.health(), 2500);
+        healthy = true;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+        attempt += 1;
+        if (!fromSplash) {
+          const pct = Math.min(52, 14 + attempt * 2.5);
+          updateBoot(
+            pct,
+            attempt <= 2 ? 'Đang kết nối máy chủ backend...' : 'Đang chờ máy chủ backend khởi động...',
+          );
+        }
+        await sleep(attempt <= 3 ? 250 : 450);
+      }
+    }
+
+    if (isStale()) return;
+    if (!healthy) {
+      setBootState((prev) => ({
+        ...prev,
+        visible: true,
+        exiting: false,
+        error: {
+          title: 'Không thể kết nối máy chủ backend',
+          detail: lastErr || 'Máy chủ chưa phản hồi tại /health sau 30 giây.',
+        },
+      }));
+      return;
+    }
+
+    setBackendReady(true);
+
+    const startPct = fromSplash ? 92 : 58;
+    const stepSize = fromSplash ? 2.5 : 13;
+    let completed = 0;
+    const advance = (nextLabel: string) => {
+      completed += 1;
+      updateBoot(Math.min(99, startPct + completed * stepSize), nextLabel);
+    };
+
+    updateBoot(startPct, 'Đang nạp cài đặt ứng dụng...');
+
+    const settingsTask = withTimeout(api.getSettings(), 6000)
       .then((s) => {
+        if (isStale()) return;
         setSettings(s || {});
         if (s.defaultTtsVoice) setVoiceId(s.defaultTtsVoice);
         if (typeof s.defaultTtsSpeed === 'number') setTtsSpeed(s.defaultTtsSpeed);
@@ -1035,11 +1164,16 @@ export default function App() {
         }
         setProviderModelsMap(initialMap);
       })
-      .catch(() => {});
-    loadVoices();
-    api
-      .getBatchSession()
+      .catch(() => {})
+      .finally(() => advance('Đang nạp kho giọng đọc...'));
+
+    const voicesTask = withTimeout(loadVoices(), 6000)
+      .catch(() => {})
+      .finally(() => advance('Đang khôi phục phiên làm việc...'));
+
+    const batchTask = withTimeout(api.getBatchSession(), 6000)
       .then((res) => {
+        if (isStale()) return;
         if (res.corrupt) {
           message.warning('File phiên batch bị hỏng — đã tạo phiên mới.');
         }
@@ -1051,8 +1185,41 @@ export default function App() {
           setBatchStatuses(res.exists);
         }
       })
-      .catch(() => {});
-  }, [loadVoices]);
+      .catch(() => {})
+      .finally(() => advance('Đang hoàn tất khởi tạo...'));
+
+    await Promise.allSettled([settingsTask, voicesTask, batchTask]);
+    if (isStale()) return;
+
+    setBootState((prev) => ({
+      ...prev,
+      visible: true,
+      exiting: false,
+      pct: 100,
+      label: 'Sẵn sàng!',
+      hint: '',
+      error: null,
+    }));
+
+    const t1 = window.setTimeout(() => {
+      if (isStale()) return;
+      setBootState((prev) => ({ ...prev, exiting: true }));
+      const t2 = window.setTimeout(() => {
+        if (isStale()) return;
+        setBootState((prev) => ({ ...prev, visible: false, exiting: false }));
+      }, 300);
+      bootTimersRef.current.push(t2);
+    }, 120);
+    bootTimersRef.current.push(t1);
+  }, [clearBootTimers, fromSplash, loadVoices]);
+
+  useEffect(() => {
+    runBootstrap();
+    return () => {
+      bootRunIdRef.current += 1;
+      clearBootTimers();
+    };
+  }, [runBootstrap, clearBootTimers]);
 
   const persistBatchSession = useCallback((next: BatchSession, immediate = false) => {
     setBatchSession(next);
@@ -1401,6 +1568,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!backendReady) return;
     refreshDiarizationStatus();
     refreshVocalSepStatus();
     refreshWhisperStatus();
@@ -1414,7 +1582,7 @@ export default function App() {
         setBuiltinPresets(res.presets || []);
       })
       .catch(() => {});
-  }, [refreshDiarizationStatus, refreshVocalSepStatus]);
+  }, [backendReady, refreshDiarizationStatus, refreshVocalSepStatus, refreshWhisperStatus]);
 
   const addBatchPaths = useCallback(
     async (rawPaths: string[]) => {
@@ -4775,6 +4943,16 @@ export default function App() {
           }}
         />
       </Modal>
+
+      <StartupScreen
+        visible={bootState.visible}
+        exiting={bootState.exiting}
+        pct={bootState.pct}
+        label={bootState.label}
+        hint={bootState.hint}
+        error={bootState.error}
+        onRetry={runBootstrap}
+      />
     </div>
   );
 }
