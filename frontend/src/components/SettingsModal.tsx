@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { message } from 'antd';
 import { api } from '../api';
-import type { AppSettings, DiarizationStatus, TempStorageInfo, VoiceItem } from '../types';
+import type { AppSettings, DiarizationStatus, TempStorageInfo, VocalSeparationStatus, VoiceItem } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -12,6 +12,11 @@ interface SettingsModalProps {
   onDownloadDiarizationModels?: (scope?: 'gender' | 'all') => void;
   onDeleteDiarizationModels?: () => void;
   onRefreshDiarizationStatus?: () => void;
+  vocalSepStatus?: VocalSeparationStatus | null;
+  vocalSepDownload?: { active: boolean; pct: number; message: string } | null;
+  onDownloadVocalSepModel?: () => void;
+  onDeleteVocalSepModel?: () => void;
+  onRefreshVocalSepStatus?: () => void;
   onPickGenderVoice?: (gender: 'male' | 'female') => void;
   onSaved: (next: AppSettings) => void;
   onClose: () => void;
@@ -52,6 +57,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDownloadDiarizationModels,
   onDeleteDiarizationModels,
   onRefreshDiarizationStatus,
+  vocalSepStatus = null,
+  vocalSepDownload = null,
+  onDownloadVocalSepModel,
+  onDeleteVocalSepModel,
+  onRefreshVocalSepStatus,
   onPickGenderVoice,
   onSaved,
   onClose,
@@ -98,6 +108,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
     api.getTempInfo().then(setTempInfo).catch(() => setTempInfo(null));
     onRefreshDiarizationStatus?.();
+    onRefreshVocalSepStatus?.();
   }, [open, settings]);
 
   if (!open) return null;
@@ -592,6 +603,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </span>
                     </button>
                   </div>
+                </div>
+              </div>
+
+              <div className="settings-diar-card" style={{ marginTop: 10 }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="settings-diar-title">Tách giọng gốc giữ nhạc nền (UVR-MDX-NET ONNX)</div>
+                    <div className="settings-hint" style={{ marginTop: 2 }}>
+                      Tách riêng lời thoại khỏi nhạc nền &amp; SFX bằng ONNX Runtime (không cần PyTorch).
+                    </div>
+                  </div>
+                  <span className={`settings-diar-status${vocalSepStatus?.ready ? ' is-ready' : ''}`}>
+                    {vocalSepStatus?.ready
+                      ? `Sẵn sàng (${formatBytes(vocalSepStatus.sizeBytes)})`
+                      : vocalSepStatus
+                        ? 'Chưa tải model'
+                        : 'Đang kiểm tra…'}
+                  </span>
+                </div>
+
+                {vocalSepDownload?.active && (
+                  <div className="settings-diar-progress">
+                    <div className="settings-diar-progress-track">
+                      <div
+                        className="settings-diar-progress-fill"
+                        style={{ width: `${Math.min(100, Math.max(2, vocalSepDownload.pct))}%` }}
+                      />
+                    </div>
+                    <div className="settings-hint">
+                      {vocalSepDownload.message || `Đang tải… ${vocalSepDownload.pct.toFixed(0)}%`}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn--primary"
+                    style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
+                    disabled={Boolean(vocalSepDownload?.active) || Boolean(vocalSepStatus?.modelDownloaded)}
+                    onClick={onDownloadVocalSepModel}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 15 }}>download</span>
+                    {vocalSepStatus?.modelDownloaded
+                      ? 'Đã tải model'
+                      : `Tải MDX-Net (~${formatBytes(vocalSepStatus?.expectedSizeBytes || 66_868_624)})`}
+                  </button>
+                  {vocalSepStatus && vocalSepStatus.sizeBytes > 0 && (
+                    <button
+                      type="button"
+                      className="btn-sec"
+                      style={{ height: 30, fontSize: 11.5 }}
+                      disabled={Boolean(vocalSepDownload?.active)}
+                      onClick={onDeleteVocalSepModel}
+                    >
+                      Xóa model
+                    </button>
+                  )}
                 </div>
               </div>
             </section>

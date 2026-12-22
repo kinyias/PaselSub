@@ -22,6 +22,7 @@ import type {
   SpeakerProfile,
   TempStorageInfo,
   TimingPlan,
+  VocalSeparationStatus,
   VoiceGenHistoryItem,
   VoiceItem,
 } from './types';
@@ -195,6 +196,28 @@ export const api = {
       payload,
     ),
   cancelDiarization: (opId: string) => postJson('/api/diarization/cancel', { opId }),
+
+  // Vocal Separation (UVR-MDX-NET ONNX / FFmpeg fast)
+  getVocalSepStatus: () => reqJson<VocalSeparationStatus>('/api/vocal-separation/status'),
+  downloadVocalSepModel: (opId?: string, force = false) =>
+    postJson<{ success: boolean; opId: string; status: VocalSeparationStatus }>(
+      '/api/vocal-separation/download-model',
+      { opId, force },
+    ),
+  deleteVocalSepModel: () =>
+    postJson<{ freedBytes: number; status: VocalSeparationStatus }>(
+      '/api/vocal-separation/delete-model',
+      {},
+    ),
+  separateVocals: (payload: { videoPath: string; mode: 'mdx_onnx' | 'ffmpeg_fast'; opId?: string }) =>
+    postJson<{
+      success: boolean;
+      opId: string;
+      instrumentalPath: string;
+      vocalsPath: string | null;
+      mode: 'mdx_onnx' | 'ffmpeg_fast';
+    }>('/api/vocal-separation/separate', payload),
+  cancelVocalSep: (opId: string) => postJson('/api/vocal-separation/cancel', { opId }),
 
   // Translation
   getTranslatePresets: () =>

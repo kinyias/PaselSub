@@ -522,6 +522,11 @@ def export_video(
             "ttsVolume": opts["ttsVolume"],
             "videoSegments": video_segments,
             "backgroundAudioPath": opts["backgroundAudioPath"],
+            "bgmPath": opts.get("bgmPath") if (opts.get("bgmPath") and os.path.exists(opts["bgmPath"])) else None,
+            "bgmVolume": opts.get("bgmVolume", 0.25),
+            "bgmLoop": opts.get("bgmLoop", True),
+            "autoDucking": opts.get("autoDucking", False),
+            "duckingStrength": opts.get("duckingStrength", "medium"),
             "hasAudio": True if opts["backgroundAudioPath"] else media_info["hasAudio"],
             "audioSegments": audio_segs,
             "fitMode": opts["fitMode"],
@@ -558,6 +563,14 @@ def export_video(
     if bg_in and bg_in.get("path"):
         ff_args.extend(["-i", bg_in["path"]])
         send_log("[Export] Dùng nền tách vocal thay track âm thanh gốc.")
+
+    bgm_in = graph.get("bgmAudioInput")
+    if bgm_in and bgm_in.get("path"):
+        if bgm_in.get("loop", True):
+            ff_args.extend(["-stream_loop", "-1", "-i", bgm_in["path"]])
+        else:
+            ff_args.extend(["-i", bgm_in["path"]])
+        send_log(f"[Export] Trộn nhạc nền BGM: {os.path.basename(bgm_in['path'])}")
 
     filter_complex = graph["filterComplex"]
     if graph.get("audioFilterComplex"):

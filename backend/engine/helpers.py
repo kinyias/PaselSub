@@ -273,6 +273,10 @@ def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> di
     codec = str(data.get("codec") or "")
     container = str(data.get("container") or "")
     bg_audio = data.get("backgroundAudioPath")
+    bgm_path = data.get("bgmPath")
+    duck_strength = str(data.get("duckingStrength") or "medium").lower()
+    if duck_strength not in ("light", "medium", "strong"):
+        duck_strength = "medium"
 
     return {
         "opId": data.get("opId") or f"export_{int(time.time() * 1000)}",
@@ -291,6 +295,11 @@ def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> di
         "background": _sanitize_background(data.get("background")),
         "videoTransform": _sanitize_video_transform(data.get("videoTransform")),
         "backgroundAudioPath": bg_audio if isinstance(bg_audio, str) and bg_audio else None,
+        "bgmPath": bgm_path if isinstance(bgm_path, str) and bgm_path else None,
+        "bgmVolume": max(0.0, min(3.0, to_finite_float(data.get("bgmVolume"), 0.25))),
+        "bgmLoop": data.get("bgmLoop") is not False,
+        "autoDucking": bool(data.get("autoDucking")),
+        "duckingStrength": duck_strength,
         "ffmpegBin": data.get("ffmpegBinPath") or settings.get("ffmpegPath") or "ffmpeg",
     }
 

@@ -223,6 +223,13 @@ def compute_tts_clip_placement(
     }
 
 
+_DUCKING_PRESETS: dict[str, str] = {
+    "light": "threshold=0.03:ratio=3:attack=40:release=300:makeup=1",
+    "medium": "threshold=0.02:ratio=6:attack=25:release=350:makeup=1",
+    "strong": "threshold=0.015:ratio=12:attack=15:release=450:makeup=1",
+}
+
+
 class FfmpegExporter:
     def __init__(self, alimiter_caps: dict[str, Any] | None = None) -> None:
         self._alimiter_caps = alimiter_caps
@@ -232,6 +239,11 @@ class FfmpegExporter:
         self._bg_fps: int = 30
         self._comp: dict[str, Any] | None = None
         self._video_transform: dict[str, Any] | None = None
+        self._bgm_audio_idx: int = -1
+        self._bgm_volume: float = 0.25
+        self._auto_ducking: bool = False
+        self._ducking_strength: str = "medium"
+        self._expected_dur: float | None = None
         self._src_w: int = 0
         self._src_h: int = 0
         self._temp_dir: str | None = None
@@ -1106,6 +1118,71 @@ class FfmpegExporter:
         result["filterComplex"] += f"; [vscale_in]{','.join(parts)}[vout]"
         return True
 
+    def _finalize_audio_bus(
+        self,
+        a_graph: list[str],
+        bed_pad: str | None,
+        tts_pads: list[str],
+        duration_sec: float | None = None,
+    ) -> bool:
+        """Mix base bed + optional BGM track + TTS clips with optional sidechain auto-ducking."""
+        active_bed: str | None = bed_pad
+        if self._bgm_audio_idx >= 0 and self._bgm_volume > 0.001:
+            trim_part = (
+                f"atrim=duration={duration_sec:.3f},asetpts=PTS-STARTPTS,"
+                if (duration_sec is not None and _is_finite(duration_sec) and duration_sec > 0)
+                else ""
+            )
+            a_graph.append(
+                f"[{self._bgm_audio_idx}:a]{trim_part}volume={self._bgm_volume:.4f},"
+                "aresample=44100,aformat=channel_layouts=stereo[abgm]"
+            )
+            if active_bed is not None:
+                a_graph.append(f"{active_bed}aresample=44100,aformat=channel_layouts=stereo[abed_n]")
+                a_graph.append(
+                    "[abed_n][abgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[abed_total]"
+                )
+                active_bed = "[abed_total]"
+            else:
+                active_bed = "[abgm]"
+
+        if not tts_pads:
+            if active_bed is not None:
+                a_graph.append(f"{active_bed}anull[aout]")
+                return True
+            return False
+
+        if active_bed is None:
+            if len(tts_pads) == 1:
+                a_graph.append(f"{tts_pads[0]}anull[aout]")
+            else:
+                a_graph.append(
+                    f"{''.join(tts_pads)}amix=inputs={len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]"
+                )
+            return True
+
+        if self._auto_ducking:
+            if len(tts_pads) == 1:
+                a_graph.append(f"{tts_pads[0]}aresample=44100,aformat=channel_layouts=stereo[tts_bus]")
+            else:
+                a_graph.append(
+                    f"{''.join(tts_pads)}amix=inputs={len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0,"
+                    "aresample=44100,aformat=channel_layouts=stereo[tts_bus]"
+                )
+            a_graph.append("[tts_bus]asplit=2[tts_for_mix][tts_sc]")
+            a_graph.append(f"{active_bed}aresample=44100,aformat=channel_layouts=stereo[abed_duck_in]")
+            sc_params = _DUCKING_PRESETS.get(self._ducking_strength, _DUCKING_PRESETS["medium"])
+            a_graph.append(f"[abed_duck_in][tts_sc]sidechaincompress={sc_params}[abed_ducked]")
+            a_graph.append(
+                "[abed_ducked][tts_for_mix]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]"
+            )
+            return True
+
+        a_graph.append(
+            f"{active_bed}{''.join(tts_pads)}amix=inputs={1 + len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]"
+        )
+        return True
+
     def _build_legacy_graph(
         self,
         segments: list[dict[str, Any]],
@@ -1153,39 +1230,24 @@ class FfmpegExporter:
             parts.append(f"volume={tts_vol}")
             a_graph.append(f"[{inp_idx}:a]{','.join(parts)}{pad}")
 
+        bed_pad: str | None = None
         if has_audio:
-            if not tts_segs:
-                if speed != 1:
-                    a_graph.append(f"[abase]{self._build_a_tempo(spd)},volume={v_vol}[aout]")
-                elif v_vol != 1:
-                    a_graph.append(f"[abase]volume={v_vol}[aout]")
-                else:
-                    a_graph.append("[abase]anull[aout]")
+            if spd != 1:
+                a_graph.append(f"[abase]{self._build_a_tempo(spd)},volume={v_vol}[orig_audio]")
+                bed_pad = "[orig_audio]"
+            elif v_vol != 1:
+                a_graph.append(f"[abase]volume={v_vol}[orig_audio]")
+                bed_pad = "[orig_audio]"
             else:
-                if spd != 1:
-                    a_graph.append(f"[abase]{self._build_a_tempo(spd)},volume={v_vol}[orig_audio]")
-                    orig_pad = "[orig_audio]"
-                elif v_vol != 1:
-                    a_graph.append(f"[abase]volume={v_vol}[orig_audio]")
-                    orig_pad = "[orig_audio]"
-                else:
-                    orig_pad = "[abase]"
-                tts_pads = []
-                for i, s in enumerate(tts_segs):
-                    p = f"[tts{i}]"
-                    emit_tts(s, i + 1, p)
-                    tts_pads.append(p)
-                a_graph.append(f"{orig_pad}{''.join(tts_pads)}amix=inputs={1 + len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]")
-        elif tts_segs:
-            tts_pads = []
-            for i, s in enumerate(tts_segs):
-                p = f"[tts{i}]"
-                emit_tts(s, i + 1, p)
-                tts_pads.append(p)
-            if len(tts_pads) == 1:
-                a_graph.append(f"{tts_pads[0]}anull[aout]")
-            else:
-                a_graph.append(f"{''.join(tts_pads)}amix=inputs={len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]")
+                bed_pad = "[abase]"
+
+        tts_pads = []
+        for i, s in enumerate(tts_segs):
+            p = f"[tts{i}]"
+            emit_tts(s, i + 1, p)
+            tts_pads.append(p)
+
+        has_base_out = self._finalize_audio_bus(a_graph, bed_pad, tts_pads, self._expected_dur)
 
         has_media_audio = self._mix_in_media_audio(
             a_graph,
@@ -1198,7 +1260,7 @@ class FfmpegExporter:
             "hasTtsAudio": len(tts_segs) > 0,
             "ttsAudioPaths": [s["audioPath"] for s in tts_segs],
             "needsAudioSpeedFilter": has_audio,
-            "producesAudioOut": has_audio or len(tts_segs) > 0 or has_media_audio,
+            "producesAudioOut": has_base_out or has_media_audio,
             "hasMediaAudio": has_media_audio,
             "newTotalDuration": None,
         }
@@ -1256,7 +1318,7 @@ class FfmpegExporter:
         piece_by_id = {p["id"]: p for p in pieces if p.get("id") is not None}
         v_vol = opts["videoVolume"] if opts.get("videoVolume") is not None else 1
         tts_vol = opts["ttsVolume"] if opts.get("ttsVolume") is not None else 1.5
-        bed_pad = "[abed]"
+        bed_pad: str | None = "[abed]" if has_audio else None
         if has_audio and v_vol != 1:
             a_graph.append(f"[abed]volume={v_vol}[abed_volumed]")
             bed_pad = "[abed_volumed]"
@@ -1270,15 +1332,8 @@ class FfmpegExporter:
             a_graph.append(f"[{i + 1}:a]{tempo_s}{trim_s}adelay={pl['delayMs']}|{pl['delayMs']},volume={tts_vol}{p}")
             tts_pads.append(p)
 
-        if not tts_pads:
-            if has_audio:
-                a_graph.append(f"{bed_pad}anull[aout]")
-        elif has_audio:
-            a_graph.append(f"{bed_pad}{''.join(tts_pads)}amix=inputs={1 + len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]")
-        elif len(tts_pads) == 1:
-            a_graph.append(f"{tts_pads[0]}anull[aout]")
-        else:
-            a_graph.append(f"{''.join(tts_pads)}amix=inputs={len(tts_pads)}:duration=longest:dropout_transition=0:normalize=0[aout]")
+        planned_dur = plan.get("newTotalDuration") or self._expected_dur
+        has_base_out = self._finalize_audio_bus(a_graph, bed_pad, tts_pads, planned_dur)
 
         has_media_audio = self._mix_in_media_audio(
             a_graph,
@@ -1291,7 +1346,7 @@ class FfmpegExporter:
             "hasTtsAudio": len(tts_segs) > 0,
             "ttsAudioPaths": [s["audioPath"] for s in tts_segs],
             "needsAudioSpeedFilter": False,
-            "producesAudioOut": has_audio or len(tts_pads) > 0 or has_media_audio,
+            "producesAudioOut": has_base_out or has_media_audio,
             "hasMediaAudio": has_media_audio,
             "newTotalDuration": plan.get("newTotalDuration"),
         }
@@ -1327,6 +1382,9 @@ class FfmpegExporter:
         video_segs = opts.get("videoSegments") or []
         bg_audio_path = opts.get("backgroundAudioPath") if isinstance(opts.get("backgroundAudioPath"), str) and opts.get("backgroundAudioPath") else None
         bg_audio_idx = (1 + tts_count + len(media_inputs)) if bg_audio_path else 0
+        bgm_path = opts.get("bgmPath") if isinstance(opts.get("bgmPath"), str) and opts.get("bgmPath") else None
+        bgm_audio_idx = (1 + tts_count + len(media_inputs) + (1 if bg_audio_path else 0)) if bgm_path else -1
+        bgm_loop = opts.get("bgmLoop") is not False
         has_audio = True if bg_audio_path else (opts.get("hasAudio") is not False)
 
         self._bg = opts.get("background") or None
@@ -1337,6 +1395,12 @@ class FfmpegExporter:
         self._bg_fps = _js_round(float(opts["sourceFps"])) if _is_finite(opts.get("sourceFps")) and opts["sourceFps"] else 30
         self._comp = opts.get("composition") or None
         self._video_transform = opts.get("videoTransform") or None
+        self._bgm_audio_idx = bgm_audio_idx
+        self._bgm_volume = max(0.0, min(3.0, float(opts.get("bgmVolume") if opts.get("bgmVolume") is not None else 0.25)))
+        self._auto_ducking = bool(opts.get("autoDucking"))
+        self._ducking_strength = str(opts.get("duckingStrength") or "medium").lower()
+        exp_d = opts.get("expectedDuration")
+        self._expected_dur = float(exp_d) if _is_finite(exp_d) and float(exp_d) > 0 else None
         self._src_w = _js_round(float(self._comp["sourceWidth"])) if (self._comp and _is_finite(self._comp.get("sourceWidth"))) else 0
         self._src_h = _js_round(float(self._comp["sourceHeight"])) if (self._comp and _is_finite(self._comp.get("sourceHeight"))) else 0
 
@@ -1356,5 +1420,10 @@ class FfmpegExporter:
         self._append_encode_scale_stage(result, opts.get("targetWidth"), opts.get("targetHeight"), opts.get("targetFps"))
         result["watermarkInput"] = None
         result["backgroundAudioInput"] = {"index": bg_audio_idx, "path": bg_audio_path} if bg_audio_path else None
+        result["bgmAudioInput"] = (
+            {"index": bgm_audio_idx, "path": bgm_path, "loop": bgm_loop}
+            if bgm_path
+            else None
+        )
         result["extraTempFiles"] = list(self._extra_temp_files)
         return result

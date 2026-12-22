@@ -4,7 +4,9 @@ import { ensureSubtitleFontLoaded } from '../subtitleFonts';
 import { buildCssColorFilter, DEFAULT_VIDEO_BACKGROUND, DEFAULT_VIDEO_TRANSFORM, getActiveSubtitlePage } from '../utils';
 import type {
   AspectRatioOption,
+  AutoDuckingConfig,
   BatchQueueItem,
+  BgmConfig,
   BlurStyle,
   ColorPresetItem,
   MediaInfo,
@@ -13,6 +15,7 @@ import type {
   TaskProgressState,
   VideoBackgroundConfig,
   VideoTransformConfig,
+  VocalSeparationState,
 } from '../types';
 import type { OcrToolController } from '../useOcrTool';
 import { baseName } from '../utils';
@@ -34,6 +37,9 @@ interface PreviewCanvasProps {
   videoTransform?: VideoTransformConfig;
   videoBackground?: VideoBackgroundConfig;
   colorPresets?: ColorPresetItem[];
+  vocalSepState?: VocalSeparationState;
+  bgm?: BgmConfig;
+  autoDucking?: AutoDuckingConfig;
   onTimeUpdate: (t: number) => void;
   onPlayStateChange: (playing: boolean) => void;
   onDurationDetected: (dur: number) => void;
@@ -85,6 +91,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   videoTransform = DEFAULT_VIDEO_TRANSFORM,
   videoBackground = DEFAULT_VIDEO_BACKGROUND,
   colorPresets = [],
+  vocalSepState,
+  bgm,
+  autoDucking,
   onTimeUpdate,
   onPlayStateChange,
   onDurationDetected,
@@ -125,6 +134,87 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const ttsGainRef = useRef<GainNode | null>(null);
   const activeTtsKeyRef = useRef<string | null>(null);
   const lastUiSyncRef = useRef<number>(0);
+  const instAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const useSeparatedInst = Boolean(vocalSepState?.enabled && vocalSepState?.instrumentalPath);
+  const duckFactor = useMemo(() => {
+    if (!autoDucking?.enabled) return 1;
+    const hasTtsNow = segments.some(
+      (s) =>
+        s.audioPath &&
+        currentTime >= (s.plannedStart ?? s.startTime) &&
+        currentTime <= (s.plannedEnd ?? s.endTime),
+    );
+    if (!hasTtsNow || muteTts || ttsVolume <= 0) return 1;
+    if (autoDucking.strength === 'light') return 0.55;
+    if (autoDucking.strength === 'strong') return 0.18;
+    return 0.35;
+  }, [autoDucking, segments, currentTime, muteTts, ttsVolume]);
+
+  useEffect(() => {
+    const instEl = instAudioRef.current;
+    if (!instEl) return;
+    if (!useSeparatedInst || !vocalSepState?.instrumentalPath) {
+      instEl.pause();
+      return;
+    }
+    const v = videoRef.current;
+    instEl.volume = Math.max(0, Math.min(1, videoVolume * duckFactor));
+    if (v && !v.paused) {
+      if (Math.abs(instEl.currentTime - v.currentTime) > 0.25) {
+        try {
+          instEl.currentTime = v.currentTime;
+        } catch {
+          // ignore
+        }
+      }
+      instEl.playbackRate = v.playbackRate;
+      if (instEl.paused) instEl.play().catch(() => {});
+    } else if (!instEl.paused) {
+      instEl.pause();
+    }
+  }, [useSeparatedInst, vocalSepState?.instrumentalPath, videoVolume, duckFactor, isPlaying, currentTime]);
+
+  useEffect(() => {
+    const bgmEl = bgmAudioRef.current;
+    if (!bgmEl) return;
+    if (!bgm?.path) {
+      bgmEl.pause();
+      return;
+    }
+    bgmEl.loop = bgm.loop !== false;
+    bgmEl.volume = Math.max(0, Math.min(1, (bgm.volume ?? 0.25) * duckFactor));
+    const v = videoRef.current;
+    if (v && !v.paused) {
+      if (bgmEl.paused) {
+        try {
+          if (bgmEl.loop && Number.isFinite(bgmEl.duration) && bgmEl.duration > 0) {
+            bgmEl.currentTime = v.currentTime % bgmEl.duration;
+          } else {
+            bgmEl.currentTime = v.currentTime;
+          }
+        } catch {
+          // ignore
+        }
+        bgmEl.play().catch(() => {});
+      }
+    } else if (!bgmEl.paused) {
+      bgmEl.pause();
+    }
+  }, [bgm?.path, bgm?.volume, bgm?.loop, duckFactor, isPlaying]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.muted = useSeparatedInst;
+  }, [useSeparatedInst]);
+
+  useEffect(() => {
+    const gain = videoGainRef.current;
+    if (gain) {
+      gain.gain.value = useSeparatedInst ? 0 : Math.max(0, videoVolume * duckFactor);
+    }
+  }, [useSeparatedInst, videoVolume, duckFactor]);
 
   const segmentsRef = useRef<Segment[]>(segments);
   const videoVolumeRef = useRef<number>(videoVolume);
@@ -1376,6 +1466,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               <video
                 ref={videoRef}
                 src={srcUrl}
+                muted={useSeparatedInst}
                 controls={false}
                 onClick={() => {
                   const v = videoRef.current;
@@ -2004,6 +2095,23 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           </div>
         )}
       </div>
+      {useSeparatedInst && vocalSepState?.instrumentalPath && (
+        <audio
+          ref={instAudioRef}
+          src={streamFileUrl(vocalSepState.instrumentalPath)}
+          preload="auto"
+          style={{ display: 'none' }}
+        />
+      )}
+      {bgm?.path && (
+        <audio
+          ref={bgmAudioRef}
+          src={streamFileUrl(bgm.path)}
+          preload="auto"
+          loop={bgm.loop !== false}
+          style={{ display: 'none' }}
+        />
+      )}
     </main>
   );
 };

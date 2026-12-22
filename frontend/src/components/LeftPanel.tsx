@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
-import type { AppSettings, DiarizationStatus, SpeakerProfile, TimingPlan, VoiceItem } from '../types';
-import { ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
+import type {
+  AppSettings,
+  AutoDuckingConfig,
+  BgmConfig,
+  DiarizationStatus,
+  SpeakerProfile,
+  TimingPlan,
+  VocalSeparationState,
+  VocalSeparationStatus,
+  VoiceItem,
+} from '../types';
+import { baseName, ENGINE_LABEL, SOURCE_LANGS, TARGET_LANGS, TRANSLATE_PRESETS } from '../utils';
 import { BatchSplitButton } from './BatchSplitButton';
 
 interface LeftPanelProps {
@@ -51,6 +61,20 @@ interface LeftPanelProps {
   batchActive?: boolean;
   batchCount?: number;
   onBatchRunOp?: (op: 'process' | 'asr' | 'translate' | 'tts') => void;
+  // Vocal separation, BGM & auto-ducking
+  vocalSepStatus?: VocalSeparationStatus | null;
+  vocalSepState?: VocalSeparationState;
+  vocalSepBusy?: boolean;
+  vocalSepPct?: number;
+  vocalSepMessage?: string;
+  bgm?: BgmConfig;
+  autoDucking?: AutoDuckingConfig;
+  onChangeVocalSep?: (patch: Partial<VocalSeparationState>) => void;
+  onRunVocalSep?: () => void;
+  onCancelVocalSep?: () => void;
+  onPickBgm?: () => void;
+  onChangeBgm?: (patch: Partial<BgmConfig>) => void;
+  onChangeAutoDucking?: (patch: Partial<AutoDuckingConfig>) => void;
 }
 
 const CollapsibleCard: React.FC<{
@@ -148,10 +172,24 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   batchActive = false,
   batchCount = 0,
   onBatchRunOp,
+  vocalSepStatus = null,
+  vocalSepState = { enabled: false, mode: 'mdx_onnx', instrumentalPath: null, vocalsPath: null },
+  vocalSepBusy = false,
+  vocalSepPct = 0,
+  vocalSepMessage = '',
+  bgm = { path: null, volume: 0.25, loop: true },
+  autoDucking = { enabled: false, strength: 'medium' },
+  onChangeVocalSep,
+  onRunVocalSep,
+  onCancelVocalSep,
+  onPickBgm,
+  onChangeBgm,
+  onChangeAutoDucking,
 }) => {
   const [tab, setTab] = useState<'transcript' | 'tts'>('transcript');
   const [openAsr, setOpenAsr] = useState(true);
   const [openTrans, setOpenTrans] = useState(true);
+  const [openAudioBg, setOpenAudioBg] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [rateMode, setRateMode] = useState<'auto' | 'manual'>('auto');
 
@@ -984,6 +1022,165 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Audio Background: Vocal Separation, BGM & Auto-Ducking */}
+            <CollapsibleCard
+              title="ÂM THANH NỀN & TÁCH GIỌNG"
+              icon="music_note"
+              open={openAudioBg}
+              onToggle={() => setOpenAudioBg((v) => !v)}
+            >
+              <div>
+                <label className="block text-[10px] text-[#7c7c78] font-medium mb-1">Chế độ tách giọng gốc</label>
+                <select
+                  className="studio-select"
+                  value={vocalSepState.mode}
+                  onChange={(e) => onChangeVocalSep?.({ mode: e.target.value as 'mdx_onnx' | 'ffmpeg_fast' })}
+                >
+                  <option value="mdx_onnx">AI MDX-Net (Giữ nhạc nền sạch)</option>
+                  <option value="ffmpeg_fast">Nhanh (FFmpeg giảm giọng trung tâm)</option>
+                </select>
+              </div>
+
+              {vocalSepState.mode === 'mdx_onnx' && vocalSepStatus && !vocalSepStatus.ready && (
+                <button
+                  type="button"
+                  className="diar-link-btn"
+                  onClick={onOpenSettings}
+                >
+                  Chưa tải model MDX-Net (~64 MB) — mở Cài đặt để tải
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn--secondary w-full"
+                style={{ height: 32, fontSize: 11.5 }}
+                disabled={!videoPath || (isBusy && !vocalSepBusy)}
+                onClick={
+                  vocalSepBusy
+                    ? onCancelVocalSep
+                    : vocalSepState.mode === 'mdx_onnx' && vocalSepStatus && !vocalSepStatus.ready
+                      ? onOpenSettings
+                      : onRunVocalSep
+                }
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                  {vocalSepBusy ? 'stop' : 'spatial_audio_off'}
+                </span>
+                {vocalSepBusy
+                  ? `Hủy tách (${Math.round(vocalSepPct)}%)`
+                  : vocalSepState.instrumentalPath
+                    ? 'Tách lại giọng gốc'
+                    : 'Tách giọng giữ nhạc nền'}
+              </button>
+
+              {vocalSepBusy && (
+                <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                  <div style={{ height: 4, background: 'var(--elev)', borderRadius: 4, overflow: 'hidden', marginBottom: 4 }}>
+                    <div style={{ width: `${Math.min(100, Math.max(2, vocalSepPct))}%`, height: '100%', background: 'var(--accent)' }} />
+                  </div>
+                  <span>{vocalSepMessage || 'Đang xử lý âm thanh...'}</span>
+                </div>
+              )}
+
+              {vocalSepState.instrumentalPath && (
+                <div className="ez-toggle-row">
+                  <span className="ez-toggle-title">Dùng nhạc nền đã tách</span>
+                  <label className="ez-switch">
+                    <input
+                      type="checkbox"
+                      checked={vocalSepState.enabled}
+                      onChange={(e) => onChangeVocalSep?.({ enabled: e.target.checked })}
+                    />
+                    <span className="ez-switch-track">
+                      <span className="ez-switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <div style={{ borderTop: '1px solid var(--border-2)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] text-[#7c7c78] uppercase font-medium">Nhạc nền (BGM)</span>
+                  {bgm.path && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeBgm?.({ path: null })}
+                      style={{ background: 'transparent', border: 0, color: 'var(--danger)', fontSize: 10, cursor: 'pointer', padding: 0 }}
+                    >
+                      Xóa
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn--secondary w-full"
+                  style={{ height: 30, fontSize: 11, justifyContent: 'flex-start', overflow: 'hidden' }}
+                  onClick={onPickBgm}
+                >
+                  <span className="material-symbols-rounded" style={{ fontSize: 14, flexShrink: 0 }}>library_music</span>
+                  <span className="truncate">{bgm.path ? baseName(bgm.path) : 'Chọn file nhạc nền (MP3/WAV)...'}</span>
+                </button>
+                {bgm.path && (
+                  <>
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)', minWidth: 52 }}>Âm lượng</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        style={{ flex: 1 }}
+                        value={Math.round((bgm.volume ?? 0.25) * 100)}
+                        onChange={(e) => onChangeBgm?.({ volume: Number(e.target.value) / 100 })}
+                      />
+                      <span className="prop-fx-val">{Math.round((bgm.volume ?? 0.25) * 100)}%</span>
+                    </div>
+                    <div className="ez-toggle-row">
+                      <span className="ez-toggle-title">Lặp lại (Loop)</span>
+                      <label className="ez-switch">
+                        <input
+                          type="checkbox"
+                          checked={bgm.loop}
+                          onChange={(e) => onChangeBgm?.({ loop: e.target.checked })}
+                        />
+                        <span className="ez-switch-track">
+                          <span className="ez-switch-thumb" />
+                        </span>
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-2)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="ez-toggle-row">
+                  <span className="ez-toggle-title">Auto-Ducking (hạ nền khi TTS nói)</span>
+                  <label className="ez-switch">
+                    <input
+                      type="checkbox"
+                      checked={autoDucking.enabled}
+                      onChange={(e) => onChangeAutoDucking?.({ enabled: e.target.checked })}
+                    />
+                    <span className="ez-switch-track">
+                      <span className="ez-switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+                {autoDucking.enabled && (
+                  <select
+                    className="studio-select"
+                    value={autoDucking.strength}
+                    onChange={(e) => onChangeAutoDucking?.({ strength: e.target.value as 'light' | 'medium' | 'strong' })}
+                  >
+                    <option value="light">Nhẹ (hạ vừa phải)</option>
+                    <option value="medium">Vừa (khuyên dùng)</option>
+                    <option value="strong">Mạnh (nổi bật tối đa giọng TTS)</option>
+                  </select>
+                )}
+              </div>
+            </CollapsibleCard>
 
             {/* Generate All TTS Button (exact 48px gold button from reference) */}
             <BatchSplitButton

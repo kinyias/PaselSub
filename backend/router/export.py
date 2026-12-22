@@ -91,6 +91,11 @@ class ExportRequest(BaseModel):
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     background: Optional[Any] = None
     backgroundAudioPath: Optional[str] = None
+    bgmPath: Optional[str] = None
+    bgmVolume: Optional[float] = 0.25
+    bgmLoop: Optional[bool] = True
+    autoDucking: Optional[bool] = False
+    duckingStrength: Optional[str] = "medium"
     videoTransform: Optional[Dict[str, Any]] = None
     fontsDir: Optional[str] = None
 
@@ -145,6 +150,11 @@ async def api_export_video(req_payload: Union[ExportRequest, Dict[str, Any]]):
         logger.warning("[Export] backgroundAudioPath '%s' does not exist, ignoring.", bg_audio)
         bg_audio = None
 
+    bgm_path = req.get("bgmPath")
+    if bgm_path and not os.path.exists(bgm_path):
+        logger.warning("[Export] bgmPath '%s' does not exist, ignoring.", bgm_path)
+        bgm_path = None
+
     data: Dict[str, Any] = {
         "opId": op_id,
         "sourceVideo": req.get("sourceVideo"),
@@ -164,6 +174,11 @@ async def api_export_video(req_payload: Union[ExportRequest, Dict[str, Any]]):
         "videoVolume": req.get("videoVolume", 0.2),
         "ttsVolume": req.get("ttsVolume", 2.5),
         "backgroundAudioPath": bg_audio,
+        "bgmPath": bgm_path,
+        "bgmVolume": req.get("bgmVolume", 0.25),
+        "bgmLoop": req.get("bgmLoop", True),
+        "autoDucking": req.get("autoDucking", False),
+        "duckingStrength": req.get("duckingStrength") or "medium",
         "burnSubtitles": req.get("burnSubtitles", True),
         "burnOverlays": req.get("burnOverlays", True),
         "allowInfeasible": req.get("allowInfeasible", False),

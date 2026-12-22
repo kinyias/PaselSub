@@ -28,6 +28,7 @@ import { VoicesView } from './components/VoicesView';
 import type {
   AppSettings,
   AspectRatioOption,
+  AutoDuckingConfig,
   BatchExportOptions,
   BatchMode,
   BatchOp,
@@ -36,6 +37,7 @@ import type {
   BatchSampleConfig,
   BatchSession,
   BatchVideoStatus,
+  BgmConfig,
   BlurStyle,
   BuiltinPromptPreset,
   ColorPresetItem,
@@ -52,6 +54,8 @@ import type {
   VideoBackgroundConfig,
   VideoTransformConfig,
   ViewMode,
+  VocalSeparationState,
+  VocalSeparationStatus,
   VoiceItem,
   WsEvent,
 } from './types';
@@ -136,6 +140,22 @@ export default function App() {
     pct: number;
     message: string;
   } | null>(null);
+  const [vocalSepStatus, setVocalSepStatus] = useState<VocalSeparationStatus | null>(null);
+  const [vocalSepDownload, setVocalSepDownload] = useState<{
+    active: boolean;
+    pct: number;
+    message: string;
+  } | null>(null);
+  const [vocalSepState, setVocalSepState] = useState<VocalSeparationState>({
+    enabled: false,
+    mode: 'mdx_onnx',
+    instrumentalPath: null,
+    vocalsPath: null,
+  });
+  const [vocalSepProgress, setVocalSepProgress] = useState<{ pct: number; message: string } | null>(null);
+  const vocalSepOpIdRef = useRef<string>('');
+  const [bgm, setBgm] = useState<BgmConfig>({ path: null, volume: 0.25, loop: true });
+  const [autoDucking, setAutoDucking] = useState<AutoDuckingConfig>({ enabled: false, strength: 'medium' });
   const [overlays, setOverlays] = useState<OverlayItem[]>([]);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<string[]>([]);
@@ -359,6 +379,34 @@ export default function App() {
               active: true,
               pct: Number.isFinite(pct) ? pct : 0,
               message: String(evt.message || 'Đang tải model...'),
+            });
+          }
+          return;
+        }
+        if (evt.op === 'vocal_sep_download') {
+          const st = String(evt.stage || '');
+          const pct = Number(evt.pct ?? evt.percent ?? 0);
+          if (st === 'done') {
+            setVocalSepDownload(null);
+            api.getVocalSepStatus().then(setVocalSepStatus).catch(() => {});
+          } else {
+            setVocalSepDownload({
+              active: true,
+              pct: Number.isFinite(pct) ? pct : 0,
+              message: String(evt.message || 'Đang tải model tách giọng...'),
+            });
+          }
+          return;
+        }
+        if (evt.op === 'vocal_sep') {
+          const st = String(evt.stage || '');
+          const pct = Number(evt.pct ?? evt.percent ?? 0);
+          if (st === 'done') {
+            setVocalSepProgress(null);
+          } else {
+            setVocalSepProgress({
+              pct: Number.isFinite(pct) ? pct : 0,
+              message: String(evt.message || 'Đang tách giọng gốc...'),
             });
           }
           return;
@@ -1134,6 +1182,29 @@ export default function App() {
           }
           setGlossary(Array.isArray(pd.glossary) ? (pd.glossary as GlossaryEntry[]) : []);
           setLoreBible(pd.loreBible && typeof pd.loreBible === 'object' ? (pd.loreBible as LoreBible) : null);
+          if (pd.vocalSeparation && typeof pd.vocalSeparation === 'object') {
+            const vs = pd.vocalSeparation as Record<string, unknown>;
+            setVocalSepState({
+              enabled: Boolean(vs.enabled),
+              mode: vs.mode === 'ffmpeg_fast' ? 'ffmpeg_fast' : 'mdx_onnx',
+              instrumentalPath: typeof vs.instrumentalPath === 'string' ? vs.instrumentalPath : (typeof vs.backgroundPath === 'string' ? vs.backgroundPath : null),
+              vocalsPath: typeof vs.vocalsPath === 'string' ? vs.vocalsPath : null,
+            });
+          } else {
+            setVocalSepState({ enabled: false, mode: 'mdx_onnx', instrumentalPath: null, vocalsPath: null });
+          }
+          if (pd.bgm && typeof pd.bgm === 'object') {
+            const b = pd.bgm as Partial<BgmConfig>;
+            setBgm({ path: b.path || null, volume: typeof b.volume === 'number' ? b.volume : 0.25, loop: b.loop !== false });
+          } else {
+            setBgm({ path: null, volume: 0.25, loop: true });
+          }
+          if (pd.autoDucking && typeof pd.autoDucking === 'object') {
+            const d = pd.autoDucking as Partial<AutoDuckingConfig>;
+            setAutoDucking({ enabled: Boolean(d.enabled), strength: d.strength || 'medium' });
+          } else {
+            setAutoDucking({ enabled: false, strength: 'medium' });
+          }
           setSelectedOverlayId(null);
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
@@ -1145,6 +1216,9 @@ export default function App() {
           setVideoBackground(DEFAULT_VIDEO_BACKGROUND);
           setGlossary([]);
           setLoreBible(null);
+          setVocalSepState({ enabled: false, mode: 'mdx_onnx', instrumentalPath: null, vocalsPath: null });
+          setBgm({ path: null, volume: 0.25, loop: true });
+          setAutoDucking({ enabled: false, strength: 'medium' });
           setSelectedOverlayId(null);
           message.success('Đã nhập video thành công.');
         }
@@ -1182,6 +1256,9 @@ export default function App() {
         videoBackground,
         glossary,
         loreBible,
+        vocalSeparation: { ...vocalSepState, backgroundPath: vocalSepState.instrumentalPath },
+        bgm,
+        autoDucking,
         voiceId,
         ttsSpeed,
         fitMode,
@@ -1257,6 +1334,9 @@ export default function App() {
           videoBackground,
           glossary,
           loreBible,
+          vocalSeparation: { ...vocalSepState, backgroundPath: vocalSepState.instrumentalPath },
+          bgm,
+          autoDucking,
           voiceId,
           ttsSpeed,
           fitMode,
@@ -1269,7 +1349,7 @@ export default function App() {
         });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [videoPath, segments, speakers, overlays, videoTransform, videoBackground, glossary, loreBible, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+  }, [videoPath, segments, speakers, overlays, videoTransform, videoBackground, glossary, loreBible, vocalSepState, bgm, autoDucking, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
   const refreshDiarizationStatus = useCallback(async () => {
     try {
@@ -1280,8 +1360,18 @@ export default function App() {
     }
   }, []);
 
+  const refreshVocalSepStatus = useCallback(async () => {
+    try {
+      const st = await api.getVocalSepStatus();
+      setVocalSepStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     refreshDiarizationStatus();
+    refreshVocalSepStatus();
     api
       .getColorPresets()
       .then((res) => setColorPresets(res.presets || []))
@@ -1292,7 +1382,7 @@ export default function App() {
         setBuiltinPresets(res.presets || []);
       })
       .catch(() => {});
-  }, [refreshDiarizationStatus]);
+  }, [refreshDiarizationStatus, refreshVocalSepStatus]);
 
   const addBatchPaths = useCallback(
     async (rawPaths: string[]) => {
@@ -3170,6 +3260,12 @@ export default function App() {
         composition,
         background: aspectRatio !== 'original' ? videoBackground : undefined,
         videoTransform,
+        backgroundAudioPath: vocalSepState.enabled && vocalSepState.instrumentalPath ? vocalSepState.instrumentalPath : undefined,
+        bgmPath: bgm.path || undefined,
+        bgmVolume: bgm.volume,
+        bgmLoop: bgm.loop,
+        autoDucking: autoDucking.enabled,
+        duckingStrength: autoDucking.strength,
         overlays,
         burnOverlays: payload.burnOverlays !== false,
         opId,
@@ -3533,6 +3629,76 @@ export default function App() {
       message.success(`Đã xóa model (${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB).`);
     } catch (err) {
       message.error(err instanceof Error ? err.message : 'Xóa model thất bại');
+    }
+  };
+
+  const handleDownloadVocalSepModel = async () => {
+    const opId = uid('vsep_dl');
+    setVocalSepDownload({ active: true, pct: 1, message: 'Đang kết nối...' });
+    try {
+      const res = await api.downloadVocalSepModel(opId, false);
+      setVocalSepStatus(res.status);
+      setVocalSepDownload(null);
+      message.success('Đã tải xong model tách giọng UVR-MDX-NET.');
+    } catch (err) {
+      setVocalSepDownload(null);
+      message.error(err instanceof Error ? err.message : 'Tải model thất bại');
+    }
+  };
+
+  const handleDeleteVocalSepModel = async () => {
+    try {
+      const res = await api.deleteVocalSepModel();
+      setVocalSepStatus(res.status);
+      message.success('Đã xóa model tách giọng.');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : 'Xóa model thất bại');
+    }
+  };
+
+  const handleRunVocalSep = async () => {
+    if (!videoPath) return;
+    const opId = uid('vsep');
+    vocalSepOpIdRef.current = opId;
+    setBusyOp('vocal_sep');
+    setVocalSepProgress({ pct: 3, message: 'Đang bắt đầu tách giọng gốc...' });
+    try {
+      const res = await api.separateVocals({
+        videoPath,
+        mode: vocalSepState.mode,
+        opId,
+      });
+      setVocalSepState((prev) => ({
+        ...prev,
+        enabled: true,
+        instrumentalPath: res.instrumentalPath,
+        vocalsPath: res.vocalsPath,
+      }));
+      setVocalSepProgress(null);
+      message.success('Đã tách giọng gốc giữ nhạc nền & bật tự động.');
+    } catch (err) {
+      setVocalSepProgress(null);
+      message.error(err instanceof Error ? err.message : 'Tách giọng thất bại');
+    } finally {
+      setBusyOp((cur) => (cur === 'vocal_sep' ? null : cur));
+    }
+  };
+
+  const handleCancelVocalSep = async () => {
+    if (vocalSepOpIdRef.current) {
+      await api.cancelVocalSep(vocalSepOpIdRef.current).catch(() => {});
+    }
+  };
+
+  const handlePickBgm = async () => {
+    try {
+      const res = await api.openMediaDialog();
+      if (res.filePath) {
+        setBgm((prev) => ({ ...prev, path: res.filePath || null }));
+        message.success(`Đã chọn nhạc nền: ${baseName(res.filePath)}`);
+      }
+    } catch {
+      message.warning('Không mở được hộp thoại chọn nhạc nền.');
     }
   };
 
@@ -4018,6 +4184,19 @@ export default function App() {
               batchActive={batchSession.active}
               batchCount={batchSession.videos.length}
               onBatchRunOp={(op) => startBatchQueue(op)}
+              vocalSepStatus={vocalSepStatus}
+              vocalSepState={vocalSepState}
+              vocalSepBusy={busyOp === 'vocal_sep'}
+              vocalSepPct={vocalSepProgress?.pct || 0}
+              vocalSepMessage={vocalSepProgress?.message || ''}
+              bgm={bgm}
+              autoDucking={autoDucking}
+              onChangeVocalSep={(patch) => setVocalSepState((prev) => ({ ...prev, ...patch }))}
+              onRunVocalSep={handleRunVocalSep}
+              onCancelVocalSep={handleCancelVocalSep}
+              onPickBgm={handlePickBgm}
+              onChangeBgm={(patch) => setBgm((prev) => ({ ...prev, ...patch }))}
+              onChangeAutoDucking={(patch) => setAutoDucking((prev) => ({ ...prev, ...patch }))}
             />
 
             <PreviewCanvas
@@ -4036,6 +4215,9 @@ export default function App() {
               videoTransform={videoTransform}
               videoBackground={videoBackground}
               colorPresets={colorPresets}
+              vocalSepState={vocalSepState}
+              bgm={bgm}
+              autoDucking={autoDucking}
               onTimeUpdate={setCurrentTime}
               onPlayStateChange={setIsPlaying}
               onDurationDetected={(dur) => {
@@ -4417,6 +4599,11 @@ export default function App() {
         onDownloadDiarizationModels={handleDownloadDiarizationModels}
         onDeleteDiarizationModels={handleDeleteDiarizationModels}
         onRefreshDiarizationStatus={refreshDiarizationStatus}
+        vocalSepStatus={vocalSepStatus}
+        vocalSepDownload={vocalSepDownload}
+        onDownloadVocalSepModel={handleDownloadVocalSepModel}
+        onDeleteVocalSepModel={handleDeleteVocalSepModel}
+        onRefreshVocalSepStatus={refreshVocalSepStatus}
         onPickGenderVoice={(gender) => {
           setVoicePickerTarget({
             kind: gender,

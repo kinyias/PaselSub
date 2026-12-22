@@ -488,6 +488,37 @@ export interface VideoBackgroundConfig {
   blur: number;
 }
 
+export interface VocalSeparationStatus {
+  ready: boolean;
+  runtimeReady: boolean;
+  modelDownloaded: boolean;
+  modelPath: string | null;
+  modelsDir: string;
+  modelLabel: string;
+  sizeBytes: number;
+  expectedSizeBytes: number;
+  packages: Record<string, boolean>;
+  downloading: boolean;
+}
+
+export interface VocalSeparationState {
+  enabled: boolean;
+  mode: 'mdx_onnx' | 'ffmpeg_fast';
+  instrumentalPath: string | null;
+  vocalsPath: string | null;
+}
+
+export interface BgmConfig {
+  path: string | null;
+  volume: number;
+  loop: boolean;
+}
+
+export interface AutoDuckingConfig {
+  enabled: boolean;
+  strength: 'light' | 'medium' | 'strong';
+}
+
 export type BatchMode = 'sample' | 'independent';
 
 export interface BatchVideoMeta {
