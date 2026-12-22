@@ -4485,6 +4485,9 @@ export default function App() {
           voiceId={voiceId}
           speed={ttsSpeed}
           outputDir={settings.voiceGenOutputDir || ''}
+          voices={voices}
+          favorites={favorites}
+          onToggleFavorite={handleToggleFavorite}
           onChangeSpeed={(v) => {
             setTtsSpeed(v);
             updateSetting({ defaultTtsSpeed: v });

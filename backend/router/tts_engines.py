@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -16,7 +19,7 @@ from pydantic import BaseModel, Field
 from core.action_runner import generate_tts as runner_generate_tts
 from core.ws_manager import ws_manager
 from engine.helpers import get_temp_dir
-from engine.video.encoder import probe_duration
+from engine.video.encoder import _write_silence_wav, probe_duration
 from service.setting import load_transcript_settings
 from service.vieneu_tts import cancel_tts_op, generate_tts_batch_sync, list_preset_voices
 
@@ -207,6 +210,232 @@ async def api_generate_tts_single(req_payload: Union[TtsSingleRequest, Dict[str,
     except Exception as exc:
         logger.error("[TTS Single] Failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Lỗi tổng hợp giọng nói: {exc}")
+
+
+_PAUSE_TAG_RE = re.compile(r"\[\s*(?:pause|ngh[ỉi])\s+([\d]+(?:[.,]\d+)?)\s*s?\s*\]", re.IGNORECASE)
+
+
+def parse_pause_segments(text: str) -> List[Dict[str, Any]]:
+    """Split text containing `[pause 0.5s]` / `[nghi 1s]` tags into speech & pause chunks."""
+    if not text or not text.strip():
+        return []
+    out: List[Dict[str, Any]] = []
+    pos = 0
+    for m in _PAUSE_TAG_RE.finditer(text):
+        before = text[pos : m.start()].strip()
+        if before:
+            out.append({"kind": "speech", "text": before})
+        raw_sec = m.group(1).replace(",", ".")
+        try:
+            sec = max(0.05, min(10.0, float(raw_sec)))
+            out.append({"kind": "pause", "sec": round(sec, 3)})
+        except ValueError:
+            pass
+        pos = m.end()
+    tail = text[pos:].strip()
+    if tail:
+        out.append({"kind": "speech", "text": tail})
+    return out
+
+
+class TtsScriptItem(BaseModel):
+    id: Optional[str] = None
+    text: str
+    voiceId: str
+    speed: Optional[float] = 1.0
+    pauseAfterSec: Optional[float] = 0.0
+    speakerName: Optional[str] = None
+
+
+class TtsScriptRequest(BaseModel):
+    items: List[TtsScriptItem] = Field(default_factory=list)
+    outputDir: Optional[str] = None
+    outputFilename: Optional[str] = None
+    format: Optional[str] = "mp3"  # "mp3" | "wav"
+    merge: Optional[bool] = True
+    opId: Optional[str] = None
+
+    class Config:
+        extra = "allow"
+
+
+async def _synth_clip_to_wav(
+    text: str,
+    voice_id: str,
+    speed: float,
+    tmp_dir: str,
+    idx: int,
+    ffmpeg_bin: str,
+    op_id: Optional[str],
+) -> str:
+    raw_ext = ".wav" if is_vieneu_voice(voice_id) else ".mp3"
+    raw_path = os.path.join(tmp_dir, f"raw_{idx}{raw_ext}")
+    norm_wav = os.path.join(tmp_dir, f"norm_{idx}.wav")
+
+    if is_vieneu_voice(voice_id):
+        res = await asyncio.to_thread(
+            generate_tts_batch_sync,
+            items=[{"id": f"scr_{idx}", "text": text, "voiceId": voice_id, "destPath": raw_path, "speed": speed}],
+            op_id=op_id,
+        )
+        results = res.get("results") or []
+        if not (results and results[0].get("success")):
+            err = results[0].get("error") if results else "Unknown error"
+            raise RuntimeError(f"Lỗi tạo giọng VieNeu câu {idx + 1}: {err}")
+    else:
+        clean_vid = normalize_capcut_voice_id(voice_id)
+        await runner_generate_tts(text=text, voice_id=clean_vid, dest_path=raw_path, speed=speed, op_id=op_id)
+
+    kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"}
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            raw_path,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            norm_wav,
+        ],
+        **kwargs,
+    )
+    if proc.returncode != 0 or not os.path.isfile(norm_wav):
+        raise RuntimeError(f"Không chuẩn hóa được clip câu {idx + 1}: {proc.stderr[-300:]}")
+    return norm_wav
+
+
+@router.post("/generate-tts-script")
+async def api_generate_tts_script(req_payload: Union[TtsScriptRequest, Dict[str, Any]]):
+    req = req_payload.model_dump() if hasattr(req_payload, "model_dump") else dict(req_payload)
+    items = req.get("items") or []
+    if not items:
+        raise HTTPException(status_code=400, detail="Danh sách nội dung trống.")
+
+    settings = load_transcript_settings()
+    ffmpeg_bin = settings.get("ffmpegPath") or "ffmpeg"
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    default_out = os.path.join(base_dir, "generated_voices")
+    out_dir = str(req.get("outputDir") or settings.get("voiceGenOutputDir") or default_out).strip() or default_out
+    os.makedirs(out_dir, exist_ok=True)
+    fmt = "wav" if str(req.get("format") or "mp3").lower() == "wav" else "mp3"
+    merge = req.get("merge") is not False
+    op_id = str(req.get("opId") or f"tts_scr_{uuid.uuid4().hex[:8]}")
+
+    tmp_dir = tempfile.mkdtemp(prefix="ps_tts_script_", dir=get_temp_dir(settings))
+    try:
+        total_items = len(items)
+        kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        if not merge:
+            batch_dir = os.path.join(out_dir, f"batch_{time.strftime('%Y%m%d_%H%M%S')}")
+            os.makedirs(batch_dir, exist_ok=True)
+            outputs: List[Dict[str, Any]] = []
+            for idx, item in enumerate(items):
+                txt = str(item.get("text") or "").strip()
+                if not txt:
+                    continue
+                vid = str(item.get("voiceId") or "bv:vi_female_huong")
+                spd = float(item.get("speed") or 1.0)
+                segs = parse_pause_segments(txt)
+                parts: List[str] = []
+                for si, seg in enumerate(segs):
+                    if seg["kind"] == "pause":
+                        sp = os.path.join(tmp_dir, f"sil_{idx}_{si}.wav")
+                        _write_silence_wav(sp, max(1, round(seg["sec"] * 44100)), sr=44100, frame_bytes=4)
+                        parts.append(sp)
+                    else:
+                        wp = await _synth_clip_to_wav(seg["text"], vid, spd, tmp_dir, idx * 100 + si, ffmpeg_bin, op_id)
+                        parts.append(wp)
+                if not parts:
+                    continue
+                list_file = os.path.join(tmp_dir, f"list_{idx}.txt")
+                with open(list_file, "w", encoding="utf-8") as f:
+                    for p in parts:
+                        qp = p.replace("\\", "/").replace("'", "'\\''")
+                        f.write(f"file '{qp}'\n")
+                out_file = os.path.join(batch_dir, f"line_{idx + 1:03d}.{fmt}")
+                enc = ["-c:a", "pcm_s16le"] if fmt == "wav" else ["-c:a", "libmp3lame", "-b:a", "192k"]
+                proc = subprocess.run(
+                    [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list_file, *enc, out_file],
+                    **kwargs,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(f"Ghép audio dòng {idx + 1} lỗi: {proc.stderr[-300:]}")
+                dur, size = probe_audio_info(out_file)
+                outputs.append({"id": item.get("id") or str(idx + 1), "text": txt, "outputPath": out_file, "dur": dur, "size": size})
+                await ws_manager.broadcast_json(
+                    {"type": "progress", "op": "tts_script", "opId": op_id, "done": idx + 1, "total": total_items, "pct": round(((idx + 1) / total_items) * 100, 1)}
+                )
+            return {"success": True, "merge": False, "outputDir": batch_dir, "outputs": outputs, "clipCount": len(outputs)}
+
+        concat_paths: List[str] = []
+        clip_idx = 0
+        for idx, item in enumerate(items):
+            txt = str(item.get("text") or "").strip()
+            vid = str(item.get("voiceId") or "bv:vi_female_huong")
+            spd = float(item.get("speed") or 1.0)
+            pause_after = max(0.0, min(10.0, float(item.get("pauseAfterSec") or 0.0)))
+            segs = parse_pause_segments(txt)
+            for seg in segs:
+                if seg["kind"] == "pause":
+                    sp = os.path.join(tmp_dir, f"sil_{clip_idx}.wav")
+                    _write_silence_wav(sp, max(1, round(seg["sec"] * 44100)), sr=44100, frame_bytes=4)
+                    concat_paths.append(sp)
+                else:
+                    wp = await _synth_clip_to_wav(seg["text"], vid, spd, tmp_dir, clip_idx, ffmpeg_bin, op_id)
+                    concat_paths.append(wp)
+                clip_idx += 1
+            if pause_after >= 0.05:
+                sp = os.path.join(tmp_dir, f"sil_after_{idx}.wav")
+                _write_silence_wav(sp, max(1, round(pause_after * 44100)), sr=44100, frame_bytes=4)
+                concat_paths.append(sp)
+            await ws_manager.broadcast_json(
+                {"type": "progress", "op": "tts_script", "opId": op_id, "done": idx + 1, "total": total_items, "pct": round(((idx + 1) / total_items) * 95, 1)}
+            )
+
+        if not concat_paths:
+            raise HTTPException(status_code=400, detail="Không có nội dung thoại hợp lệ để tạo giọng.")
+
+        concat_txt = os.path.join(tmp_dir, "script_concat.txt")
+        with open(concat_txt, "w", encoding="utf-8") as f:
+            for p in concat_paths:
+                qp = p.replace("\\", "/").replace("'", "'\\''")
+                f.write(f"file '{qp}'\n")
+
+        stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(req.get("outputFilename") or f"script_{time.strftime('%Y%m%d_%H%M%S')}")).strip("_") or "script"
+        out_path = os.path.join(out_dir, f"{stem}.{fmt}")
+        enc = ["-c:a", "pcm_s16le"] if fmt == "wav" else ["-c:a", "libmp3lame", "-b:a", "192k"]
+        proc = subprocess.run(
+            [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", concat_txt, *enc, out_path],
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Ghép audio kịch bản thất bại: {proc.stderr[-400:]}")
+        dur, size = probe_audio_info(out_path)
+        await ws_manager.broadcast_json(
+            {"type": "progress", "op": "tts_script", "opId": op_id, "done": total_items, "total": total_items, "pct": 100.0}
+        )
+        return {
+            "success": True,
+            "merge": True,
+            "outputPath": out_path,
+            "durationSeconds": dur,
+            "sizeBytes": size,
+            "clipCount": clip_idx,
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @router.get("/vieneu-voices")

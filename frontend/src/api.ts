@@ -308,6 +308,31 @@ export const api = {
       engine: string;
       voiceId: string;
     }>('/api/transcript/generate-tts', payload),
+  generateTtsScript: (payload: {
+    items: Array<{
+      id?: string;
+      text: string;
+      voiceId: string;
+      speed?: number;
+      pauseAfterSec?: number;
+      speakerName?: string;
+    }>;
+    outputDir?: string;
+    outputFilename?: string;
+    format?: 'mp3' | 'wav';
+    merge?: boolean;
+    opId?: string;
+  }) =>
+    postJson<{
+      success: boolean;
+      merge: boolean;
+      outputPath?: string;
+      outputDir?: string;
+      durationSeconds?: number;
+      sizeBytes?: number;
+      clipCount: number;
+      outputs?: Array<{ id: string; text: string; outputPath: string; dur: number; size: number }>;
+    }>('/api/transcript/generate-tts-script', payload),
   getVoiceHistory: () =>
     reqJson<{ items: VoiceGenHistoryItem[]; outputDir: string }>('/api/user/voice-history'),
   addVoiceHistory: (item: VoiceGenHistoryItem) =>
