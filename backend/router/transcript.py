@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 
 from core.ws_manager import ws_manager
 from engine.tts.voice_registry import get_all_voices
+from engine.video.color_presets import COLOR_FILTER_PRESETS_DATA
 from service.dialog_service import (
     open_folder_dialog,
     open_media_dialog,
@@ -160,6 +161,12 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as exc:
         logger.error("WebSocket error: %s", exc)
         ws_manager.disconnect(websocket)
+
+
+@router.get("/color-presets")
+async def get_color_presets():
+    """Return built-in color filter presets matrix for live preview & FFmpeg export."""
+    return {"presets": COLOR_FILTER_PRESETS_DATA.get("presets", [])}
 
 
 @router.get("/voices")

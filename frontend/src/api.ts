@@ -2,6 +2,7 @@ import type {
   AppSettings,
   BatchSession,
   BatchVideoStatus,
+  ColorPresetItem,
   DiarizationStatus,
   MediaInfo,
   OcrEngine,
@@ -225,6 +226,7 @@ export const api = {
   }) => postJson<{ takes: Record<string, string | null> }>('/api/transcript/condense-lines', payload),
 
   // Voices & TTS
+  getColorPresets: () => reqJson<{ presets: ColorPresetItem[] }>('/api/transcript/color-presets'),
   getVoices: () => reqJson<VoiceItem[]>('/api/transcript/voices'),
   getVoiceFavorites: () => reqJson<{ favorites: string[] }>('/api/user/voice-favorites'),
   setVoiceFavorite: (voiceId: string, favorite: boolean) =>

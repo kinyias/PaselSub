@@ -534,6 +534,7 @@ def export_video(
             "targetHeight": target_h,
             "targetFps": target_fps,
             "background": opts["background"],
+            "videoTransform": opts.get("videoTransform"),
             "sourceFps": src_fps_round or 30,
         },
     )

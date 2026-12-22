@@ -1,4 +1,59 @@
-import type { Segment } from './types';
+import type { ColorPresetItem, Segment, VideoBackgroundConfig, VideoTransformConfig } from './types';
+
+export const DEFAULT_VIDEO_TRANSFORM: VideoTransformConfig = {
+  flipH: false,
+  flipV: false,
+  cropTop: 0,
+  cropBottom: 0,
+  cropLeft: 0,
+  cropRight: 0,
+  colorPreset: null,
+  colorIntensity: 1,
+};
+
+export const DEFAULT_VIDEO_BACKGROUND: VideoBackgroundConfig = {
+  mode: 'solid',
+  color: '#000000',
+  color2: '#0e0e12',
+  angle: 180,
+  blur: 24,
+};
+
+export function buildCssColorFilter(
+  preset: ColorPresetItem | null | undefined,
+  intensity = 1,
+): { filter: string; tintColor: string | null; tintAlpha: number } {
+  if (!preset) return { filter: 'none', tintColor: null, tintAlpha: 0 };
+  const t = Math.max(0, Math.min(1, Number.isFinite(intensity) ? intensity : 1));
+  if (t <= 0) return { filter: 'none', tintColor: null, tintAlpha: 0 };
+
+  const lerp = (target: number, base: number) => base + (target - base) * t;
+  const parts: string[] = [];
+
+  const sepia = (preset.sepia ?? 0) * t;
+  if (sepia > 0.005) parts.push(`sepia(${sepia.toFixed(3)})`);
+
+  const hue = (preset.hue ?? 0) * t;
+  if (Math.abs(hue) > 0.1) parts.push(`hue-rotate(${hue.toFixed(1)}deg)`);
+
+  const bright = lerp(preset.bright ?? 1, 1);
+  if (Math.abs(bright - 1) > 0.005) parts.push(`brightness(${bright.toFixed(3)})`);
+
+  const contrast = lerp(preset.contrast ?? 1, 1);
+  if (Math.abs(contrast - 1) > 0.005) parts.push(`contrast(${contrast.toFixed(3)})`);
+
+  const sat = Math.max(0, lerp(preset.sat ?? 1, 1));
+  if (Math.abs(sat - 1) > 0.005) parts.push(`saturate(${sat.toFixed(3)})`);
+
+  const tintColor = preset.tint?.color || null;
+  const tintAlpha = tintColor ? Math.max(0, Math.min(1, (preset.tint?.alpha ?? 0) * t)) : 0;
+
+  return {
+    filter: parts.length > 0 ? parts.join(' ') : 'none',
+    tintColor,
+    tintAlpha,
+  };
+}
 
 export function fmtTime(sec: number, showMs = false): string {
   const s = Math.max(0, Number.isFinite(sec) ? sec : 0);

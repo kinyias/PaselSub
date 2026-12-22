@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded } from '../subtitleFonts';
-import { getActiveSubtitlePage } from '../utils';
+import { buildCssColorFilter, DEFAULT_VIDEO_BACKGROUND, DEFAULT_VIDEO_TRANSFORM, getActiveSubtitlePage } from '../utils';
 import type {
   AspectRatioOption,
   BatchQueueItem,
   BlurStyle,
+  ColorPresetItem,
   MediaInfo,
   OverlayItem,
   Segment,
   TaskProgressState,
+  VideoBackgroundConfig,
+  VideoTransformConfig,
 } from '../types';
 import type { OcrToolController } from '../useOcrTool';
 import { baseName } from '../utils';
@@ -28,6 +31,9 @@ interface PreviewCanvasProps {
   playbackRate: number;
   aspectRatio: AspectRatioOption;
   onChangeAspectRatio: (ar: AspectRatioOption) => void;
+  videoTransform?: VideoTransformConfig;
+  videoBackground?: VideoBackgroundConfig;
+  colorPresets?: ColorPresetItem[];
   onTimeUpdate: (t: number) => void;
   onPlayStateChange: (playing: boolean) => void;
   onDurationDetected: (dur: number) => void;
@@ -76,6 +82,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   playbackRate,
   aspectRatio,
   onChangeAspectRatio,
+  videoTransform = DEFAULT_VIDEO_TRANSFORM,
+  videoBackground = DEFAULT_VIDEO_BACKGROUND,
+  colorPresets = [],
   onTimeUpdate,
   onPlayStateChange,
   onDurationDetected,
@@ -905,6 +914,40 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     dragRef.current = null;
   };
 
+  const colorInfo = useMemo(() => {
+    const preset = videoTransform.colorPreset
+      ? colorPresets.find((p) => p.id === videoTransform.colorPreset) || null
+      : null;
+    return buildCssColorFilter(preset, videoTransform.colorIntensity);
+  }, [videoTransform.colorPreset, videoTransform.colorIntensity, colorPresets]);
+
+  const videoFlipTransform = useMemo(() => {
+    const sx = videoTransform.flipH ? -1 : 1;
+    const sy = videoTransform.flipV ? -1 : 1;
+    return sx === 1 && sy === 1 ? undefined : `scale(${sx}, ${sy})`;
+  }, [videoTransform.flipH, videoTransform.flipV]);
+
+  const videoCropClip = useMemo(() => {
+    const t = videoTransform.cropTop || 0;
+    const r = videoTransform.cropRight || 0;
+    const b = videoTransform.cropBottom || 0;
+    const l = videoTransform.cropLeft || 0;
+    return t > 0 || r > 0 || b > 0 || l > 0 ? `inset(${t}% ${r}% ${b}% ${l}%)` : undefined;
+  }, [videoTransform.cropTop, videoTransform.cropRight, videoTransform.cropBottom, videoTransform.cropLeft]);
+
+  const frameBgStyle = useMemo<React.CSSProperties>(() => {
+    if (aspectRatio === 'original') return { background: '#000' };
+    if (videoBackground.mode === 'gradient') {
+      return {
+        background: `linear-gradient(${videoBackground.angle}deg, ${videoBackground.color}, ${videoBackground.color2})`,
+      };
+    }
+    if (videoBackground.mode === 'solid') {
+      return { background: videoBackground.color || '#000' };
+    }
+    return { background: '#000' };
+  }, [aspectRatio, videoBackground]);
+
   return (
     <main className="canvas-main">
       {/* Canvas Toolbar (1:1 match with dubbing/frontend) */}
@@ -1292,7 +1335,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 position: 'relative',
                 width: '100%',
                 height: '100%',
-                background: '#000',
+                ...frameBgStyle,
                 border: '1px solid #2c2c29',
                 borderRadius: 6,
                 boxShadow: '0 18px 48px rgba(0,0,0,0.65)',
@@ -1302,6 +1345,34 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 justifyContent: 'center',
               }}
             >
+              {aspectRatio !== 'original' && videoBackground.mode === 'blur' && srcUrl && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    inset: -24,
+                    background: '#000',
+                    filter: `blur(${Math.max(4, videoBackground.blur || 24)}px) brightness(0.75)`,
+                    transform: 'scale(1.08)',
+                    pointerEvents: 'none',
+                    zIndex: 0,
+                  }}
+                >
+                  <video
+                    src={srcUrl}
+                    muted
+                    playsInline
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      opacity: 0.9,
+                      filter: colorInfo.filter !== 'none' ? colorInfo.filter : undefined,
+                      transform: videoFlipTransform,
+                    }}
+                  />
+                </div>
+              )}
               <video
                 ref={videoRef}
                 src={srcUrl}
@@ -1350,15 +1421,34 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                   }
                 }}
                 style={{
+                  position: 'relative',
+                  zIndex: 1,
                   maxWidth: '100%',
                   maxHeight: '100%',
                   width: '100%',
                   height: '100%',
-                  objectFit: aspectRatio === 'original' ? 'contain' : 'cover',
+                  objectFit: 'contain',
                   display: 'block',
                   cursor: tool === 'hand' ? 'grab' : 'pointer',
+                  filter: colorInfo.filter !== 'none' ? colorInfo.filter : undefined,
+                  transform: videoFlipTransform,
+                  clipPath: videoCropClip,
                 }}
               />
+              {colorInfo.tintColor && colorInfo.tintAlpha > 0.003 && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: colorInfo.tintColor,
+                    opacity: colorInfo.tintAlpha,
+                    mixBlendMode: 'source-over' as React.CSSProperties['mixBlendMode'],
+                    pointerEvents: 'none',
+                    zIndex: 2,
+                  }}
+                />
+              )}
 
               {/* Live Draggable & Resizable Video Overlays (text, rect, image, blur) */}
               {activeOverlays.map((ov) => {

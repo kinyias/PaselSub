@@ -396,6 +396,39 @@ export interface TaskProgressState {
 
 export type AspectRatioOption = 'original' | '16:9' | '9:16' | '1:1' | '4:5';
 
+export interface ColorPresetItem {
+  id: string;
+  label: string;
+  sub?: string;
+  swatch?: string[];
+  bright?: number;
+  contrast?: number;
+  sat?: number;
+  gamma?: number;
+  sepia?: number;
+  hue?: number;
+  tint?: { color: string; alpha: number } | null;
+}
+
+export interface VideoTransformConfig {
+  flipH: boolean;
+  flipV: boolean;
+  cropTop: number;
+  cropBottom: number;
+  cropLeft: number;
+  cropRight: number;
+  colorPreset: string | null;
+  colorIntensity: number;
+}
+
+export interface VideoBackgroundConfig {
+  mode: 'solid' | 'blur' | 'gradient';
+  color: string;
+  color2: string;
+  angle: 45 | 90 | 135 | 180;
+  blur: number;
+}
+
 export type BatchMode = 'sample' | 'independent';
 
 export interface BatchVideoMeta {

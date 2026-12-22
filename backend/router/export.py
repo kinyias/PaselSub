@@ -91,6 +91,7 @@ class ExportRequest(BaseModel):
     videoSegments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     background: Optional[Any] = None
     backgroundAudioPath: Optional[str] = None
+    videoTransform: Optional[Dict[str, Any]] = None
     fontsDir: Optional[str] = None
 
     class Config:
@@ -171,6 +172,7 @@ async def api_export_video(req_payload: Union[ExportRequest, Dict[str, Any]]):
         "fontsDir": fonts_dir,
         "videoSegments": req.get("videoSegments") or [],
         "background": req.get("background"),
+        "videoTransform": req.get("videoTransform"),
     }
     for k, v in req.items():
         if k not in data:

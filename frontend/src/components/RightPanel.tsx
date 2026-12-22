@@ -2,9 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import { streamFileUrl } from '../api';
 import { ensureSubtitleFontLoaded, useSubtitleFonts } from '../subtitleFonts';
-import type { DiarizationStatus, OverlayItem, Segment, SpeakerProfile, VoiceItem } from '../types';
+import type {
+  AspectRatioOption,
+  ColorPresetItem,
+  DiarizationStatus,
+  OverlayItem,
+  Segment,
+  SpeakerProfile,
+  VideoBackgroundConfig,
+  VideoTransformConfig,
+  VoiceItem,
+} from '../types';
 import type { OcrRoiPct, OcrToolController } from '../useOcrTool';
-import { fmtTime } from '../utils';
+import { DEFAULT_VIDEO_BACKGROUND, DEFAULT_VIDEO_TRANSFORM, fmtTime } from '../utils';
 import { FontPickerModal } from './FontPickerModal';
 import { OcrResultPanel } from './OcrResultPanel';
 import { OverlayInspector } from './OverlayInspector';
@@ -62,6 +72,14 @@ interface RightPanelProps {
     timingRange?: { startTime: number; endTime: number } | null,
   ) => void;
   onScanFullFrameOcr?: () => void;
+  // Video color presets & transform
+  aspectRatio?: AspectRatioOption;
+  colorPresets?: ColorPresetItem[];
+  videoTransform?: VideoTransformConfig;
+  videoBackground?: VideoBackgroundConfig;
+  onChangeVideoTransform?: (patch: Partial<VideoTransformConfig>) => void;
+  onChangeVideoBackground?: (patch: Partial<VideoBackgroundConfig>) => void;
+  onResetVideoTransform?: () => void;
 }
 
 type FilterKey = 'all' | 'untranslated' | 'attention' | 'missing-audio';
@@ -111,13 +129,20 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   ocr,
   onInsertOcrOverlays,
   onScanFullFrameOcr,
+  aspectRatio = 'original',
+  colorPresets = [],
+  videoTransform = DEFAULT_VIDEO_TRANSFORM,
+  videoBackground = DEFAULT_VIDEO_BACKGROUND,
+  onChangeVideoTransform,
+  onChangeVideoBackground,
+  onResetVideoTransform,
 }) => {
   const subtitleFonts = useSubtitleFonts();
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState({ blend: true, stroke: true, bg: true, shadow: false });
   const [tab, setTab] = useState<'subs' | 'speakers' | 'props' | 'ocr'>('subs');
   const [speakerFilter, setSpeakerFilter] = useState<string>('all');
-  const [propSubTab, setPropSubTab] = useState<'style' | 'transform'>('style');
+  const [propSubTab, setPropSubTab] = useState<'style' | 'transform' | 'video'>('style');
   const [applyAllStyle, setApplyAllStyle] = useState(true);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -951,7 +976,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   </button>
                 )}
                 <span id="prop-type-badge" className="prop-type-badge">
-                  {selectedSeg ? 'Phụ đề' : 'Trống'}
+                  {propSubTab === 'video' ? 'Video' : selectedSeg ? 'Phụ đề' : 'Trống'}
                 </span>
               </div>
             </div>
@@ -976,11 +1001,297 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 </span>
                 Thời gian
               </button>
+              <button
+                id="prop-tab-video"
+                type="button"
+                className={propSubTab === 'video' ? 'active' : ''}
+                onClick={() => setPropSubTab('video')}
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 14 }}>
+                  movie_filter
+                </span>
+                Video
+              </button>
             </div>
           </div>
 
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12 }}>
-            {!selectedSeg ? (
+            {propSubTab === 'video' ? (
+              <div className="prop-section">
+                {/* Bộ lọc màu */}
+                <div className="prop-field">
+                  <div className="flex items-center justify-between">
+                    <label className="prop-label">Bộ lọc màu ({colorPresets.length})</label>
+                    {videoTransform.colorPreset && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeVideoTransform?.({ colorPreset: null, colorIntensity: 1 })}
+                        style={{
+                          fontSize: 10,
+                          color: 'var(--accent)',
+                          background: 'transparent',
+                          border: 'none',
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        Bỏ lọc
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => onChangeVideoTransform?.({ colorPreset: null })}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: 6,
+                        borderRadius: 7,
+                        border: !videoTransform.colorPreset ? '1.5px solid var(--accent)' : '1px solid var(--border-2)',
+                        background: !videoTransform.colorPreset ? 'rgba(200,155,70,0.1)' : 'var(--elev)',
+                        color: 'var(--ink-2)',
+                        cursor: 'pointer',
+                        fontSize: 10,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: '100%',
+                          height: 18,
+                          borderRadius: 4,
+                          background: 'linear-gradient(135deg, #2a2a28, #555550)',
+                          display: 'block',
+                        }}
+                      />
+                      <span>Gốc</span>
+                    </button>
+                    {colorPresets.map((preset) => {
+                      const active = videoTransform.colorPreset === preset.id;
+                      const sw = preset.swatch && preset.swatch.length >= 2 ? preset.swatch : ['#555', '#999'];
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          title={preset.sub || preset.label}
+                          onClick={() => onChangeVideoTransform?.({ colorPreset: preset.id })}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: 6,
+                            borderRadius: 7,
+                            border: active ? '1.5px solid var(--accent)' : '1px solid var(--border-2)',
+                            background: active ? 'rgba(200,155,70,0.12)' : 'var(--elev)',
+                            color: active ? 'var(--ink)' : 'var(--ink-2)',
+                            cursor: 'pointer',
+                            fontSize: 10,
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: '100%',
+                              height: 18,
+                              borderRadius: 4,
+                              background: `linear-gradient(135deg, ${sw[0]}, ${sw[1]})`,
+                              display: 'block',
+                            }}
+                          />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                            {preset.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {videoTransform.colorPreset && (
+                  <div className="prop-field">
+                    <label className="prop-label">Cường độ màu</label>
+                    <div className="prop-fx-row">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        style={{ flex: 1 }}
+                        value={Math.round((videoTransform.colorIntensity ?? 1) * 100)}
+                        onChange={(e) => onChangeVideoTransform?.({ colorIntensity: Number(e.target.value) / 100 })}
+                      />
+                      <span className="prop-fx-val">{Math.round((videoTransform.colorIntensity ?? 1) * 100)}%</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Lật & Cắt khung hình */}
+                <div style={{ borderTop: '1px solid var(--border-2)', paddingTop: 10 }} className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="prop-label">Chỉnh khung hình</span>
+                    <button
+                      type="button"
+                      onClick={() => onResetVideoTransform?.()}
+                      style={{
+                        fontSize: 10,
+                        color: 'var(--accent)',
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      Đặt lại
+                    </button>
+                  </div>
+                  <div className="prop-grid--2">
+                    <button
+                      type="button"
+                      className={videoTransform.flipH ? 'btn--primary' : 'btn--secondary'}
+                      style={{ height: 32, fontSize: 11 }}
+                      onClick={() => onChangeVideoTransform?.({ flipH: !videoTransform.flipH })}
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 15 }}>flip</span>
+                      Lật ngang
+                    </button>
+                    <button
+                      type="button"
+                      className={videoTransform.flipV ? 'btn--primary' : 'btn--secondary'}
+                      style={{ height: 32, fontSize: 11 }}
+                      onClick={() => onChangeVideoTransform?.({ flipV: !videoTransform.flipV })}
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: 15, transform: 'rotate(90deg)' }}>flip</span>
+                      Lật dọc
+                    </button>
+                  </div>
+
+                  <div className="prop-field">
+                    <label className="prop-label">Cắt viền (Crop %)</label>
+                    {(
+                      [
+                        ['cropTop', 'Trên'],
+                        ['cropBottom', 'Dưới'],
+                        ['cropLeft', 'Trái'],
+                        ['cropRight', 'Phải'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <div key={field} className="prop-fx-row">
+                        <span style={{ fontSize: 10.5, color: 'var(--muted)', minWidth: 34 }}>{label}</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={40}
+                          step={1}
+                          style={{ flex: 1 }}
+                          value={Math.round(videoTransform[field] || 0)}
+                          onChange={(e) => onChangeVideoTransform?.({ [field]: Number(e.target.value) })}
+                        />
+                        <span className="prop-fx-val">{Math.round(videoTransform[field] || 0)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Nền khung hình khi đổi tỷ lệ */}
+                <div style={{ borderTop: '1px solid var(--border-2)', paddingTop: 10 }} className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="prop-label">Nền khung hình ({aspectRatio === 'original' ? 'Gốc' : aspectRatio})</span>
+                  </div>
+                  {aspectRatio === 'original' && (
+                    <span style={{ fontSize: 10, color: 'var(--faint)' }}>
+                      Đổi tỷ lệ khung (9:16, 1:1, 4:5…) trên thanh công cụ video để thấy nền.
+                    </span>
+                  )}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    {(
+                      [
+                        ['solid', 'Màu đặc'],
+                        ['blur', 'Nền mờ'],
+                        ['gradient', 'Gradient'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={videoBackground.mode === mode ? 'btn--primary' : 'btn--secondary'}
+                        style={{ height: 30, fontSize: 10.5, padding: '0 4px' }}
+                        onClick={() => onChangeVideoBackground?.({ mode })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {videoBackground.mode === 'solid' && (
+                    <div className="prop-color-row">
+                      <input
+                        type="color"
+                        value={videoBackground.color || '#000000'}
+                        onChange={(e) => onChangeVideoBackground?.({ color: e.target.value })}
+                        style={{ width: 32, height: 26, border: '1px solid var(--border-input)', borderRadius: 5, background: '#1c1c1a', cursor: 'pointer' }}
+                      />
+                      <input
+                        type="text"
+                        className="studio-input"
+                        style={{ flex: 1, fontFamily: 'var(--mono)' }}
+                        value={videoBackground.color || '#000000'}
+                        onChange={(e) => onChangeVideoBackground?.({ color: e.target.value })}
+                      />
+                    </div>
+                  )}
+                  {videoBackground.mode === 'blur' && (
+                    <div className="prop-fx-row">
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)', minWidth: 42 }}>Độ mờ</span>
+                      <input
+                        type="range"
+                        min={4}
+                        max={80}
+                        step={2}
+                        style={{ flex: 1 }}
+                        value={videoBackground.blur ?? 24}
+                        onChange={(e) => onChangeVideoBackground?.({ blur: Number(e.target.value) })}
+                      />
+                      <span className="prop-fx-val">{videoBackground.blur ?? 24}px</span>
+                    </div>
+                  )}
+                  {videoBackground.mode === 'gradient' && (
+                    <div className="flex flex-col gap-2">
+                      <div className="prop-grid--2">
+                        <div className="prop-color-row">
+                          <input
+                            type="color"
+                            value={videoBackground.color || '#000000'}
+                            onChange={(e) => onChangeVideoBackground?.({ color: e.target.value })}
+                            style={{ width: 28, height: 24, border: '1px solid var(--border-input)', borderRadius: 4, background: '#1c1c1a', cursor: 'pointer' }}
+                          />
+                          <span style={{ fontSize: 10, color: 'var(--muted)' }}>Màu 1</span>
+                        </div>
+                        <div className="prop-color-row">
+                          <input
+                            type="color"
+                            value={videoBackground.color2 || '#0e0e12'}
+                            onChange={(e) => onChangeVideoBackground?.({ color2: e.target.value })}
+                            style={{ width: 28, height: 24, border: '1px solid var(--border-input)', borderRadius: 4, background: '#1c1c1a', cursor: 'pointer' }}
+                          />
+                          <span style={{ fontSize: 10, color: 'var(--muted)' }}>Màu 2</span>
+                        </div>
+                      </div>
+                      <select
+                        className="studio-select"
+                        value={videoBackground.angle || 180}
+                        onChange={(e) => onChangeVideoBackground?.({ angle: Number(e.target.value) as 45 | 90 | 135 | 180 })}
+                      >
+                        <option value={180}>Dọc (180°)</option>
+                        <option value={90}>Ngang (90°)</option>
+                        <option value={45}>Chéo lên (45°)</option>
+                        <option value={135}>Chéo xuống (135°)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : !selectedSeg ? (
               <div
                 style={{
                   height: '100%',

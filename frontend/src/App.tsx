@@ -36,6 +36,7 @@ import type {
   BatchSession,
   BatchVideoStatus,
   BlurStyle,
+  ColorPresetItem,
   DiarizationStatus,
   LogEntry,
   MediaInfo,
@@ -44,13 +45,15 @@ import type {
   SpeakerProfile,
   TaskProgressState,
   TimingPlan,
+  VideoBackgroundConfig,
+  VideoTransformConfig,
   ViewMode,
   VoiceItem,
   WsEvent,
 } from './types';
 import { useBackendWs } from './useBackendWs';
 import { useOcrTool } from './useOcrTool';
-import { baseName, dirName, exportSubtitlesText, uid } from './utils';
+import { baseName, DEFAULT_VIDEO_BACKGROUND, DEFAULT_VIDEO_TRANSFORM, dirName, exportSubtitlesText, uid } from './utils';
 
 const SPEAKER_PALETTE = [
   '#5b9bd5',
@@ -137,6 +140,9 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>('original');
+  const [colorPresets, setColorPresets] = useState<ColorPresetItem[]>([]);
+  const [videoTransform, setVideoTransform] = useState<VideoTransformConfig>(DEFAULT_VIDEO_TRANSFORM);
+  const [videoBackground, setVideoBackground] = useState<VideoBackgroundConfig>(DEFAULT_VIDEO_BACKGROUND);
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [playToggleSeq, setPlayToggleSeq] = useState(0);
@@ -1107,6 +1113,16 @@ export default function App() {
           if (typeof pd.videoVolume === 'number') setVideoVolume(pd.videoVolume);
           if (typeof pd.ttsVolume === 'number') setTtsVolume(pd.ttsVolume);
           setOverlays(Array.isArray(pd.overlays) ? (pd.overlays as OverlayItem[]) : []);
+          if (pd.videoTransform && typeof pd.videoTransform === 'object') {
+            setVideoTransform({ ...DEFAULT_VIDEO_TRANSFORM, ...(pd.videoTransform as Partial<VideoTransformConfig>) });
+          } else {
+            setVideoTransform(DEFAULT_VIDEO_TRANSFORM);
+          }
+          if (pd.videoBackground && typeof pd.videoBackground === 'object') {
+            setVideoBackground({ ...DEFAULT_VIDEO_BACKGROUND, ...(pd.videoBackground as Partial<VideoBackgroundConfig>) });
+          } else {
+            setVideoBackground(DEFAULT_VIDEO_BACKGROUND);
+          }
           setSelectedOverlayId(null);
           message.success(`Đã mở lại dự án (${loaded.length} câu phụ đề).`);
         } else {
@@ -1114,6 +1130,8 @@ export default function App() {
           setSpeakers([]);
           setSelectedId(null);
           setOverlays([]);
+          setVideoTransform(DEFAULT_VIDEO_TRANSFORM);
+          setVideoBackground(DEFAULT_VIDEO_BACKGROUND);
           setSelectedOverlayId(null);
           message.success('Đã nhập video thành công.');
         }
@@ -1147,6 +1165,8 @@ export default function App() {
         segments,
         speakers,
         overlays,
+        videoTransform,
+        videoBackground,
         voiceId,
         ttsSpeed,
         fitMode,
@@ -1218,6 +1238,8 @@ export default function App() {
           segments,
           speakers,
           overlays,
+          videoTransform,
+          videoBackground,
           voiceId,
           ttsSpeed,
           fitMode,
@@ -1230,7 +1252,7 @@ export default function App() {
         });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [videoPath, segments, speakers, overlays, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
+  }, [videoPath, segments, speakers, overlays, videoTransform, videoBackground, voiceId, ttsSpeed, fitMode, globalVoiceRate, videoVolume, ttsVolume]);
 
   const refreshDiarizationStatus = useCallback(async () => {
     try {
@@ -1243,6 +1265,10 @@ export default function App() {
 
   useEffect(() => {
     refreshDiarizationStatus();
+    api
+      .getColorPresets()
+      .then((res) => setColorPresets(res.presets || []))
+      .catch(() => {});
   }, [refreshDiarizationStatus]);
 
   const addBatchPaths = useCallback(
@@ -3114,6 +3140,8 @@ export default function App() {
       const res = await api.exportVideo({
         ...payload,
         composition,
+        background: aspectRatio !== 'original' ? videoBackground : undefined,
+        videoTransform,
         overlays,
         burnOverlays: payload.burnOverlays !== false,
         opId,
@@ -3971,6 +3999,9 @@ export default function App() {
               playbackRate={playbackRate}
               aspectRatio={aspectRatio}
               onChangeAspectRatio={setAspectRatio}
+              videoTransform={videoTransform}
+              videoBackground={videoBackground}
+              colorPresets={colorPresets}
               onTimeUpdate={setCurrentTime}
               onPlayStateChange={setIsPlaying}
               onDurationDetected={(dur) => {
@@ -4061,6 +4092,13 @@ export default function App() {
               ocr={ocr}
               onInsertOcrOverlays={handleInsertOcrOverlays}
               onScanFullFrameOcr={() => ocrFullFrameRef.current?.()}
+              aspectRatio={aspectRatio}
+              colorPresets={colorPresets}
+              videoTransform={videoTransform}
+              videoBackground={videoBackground}
+              onChangeVideoTransform={(patch) => setVideoTransform((prev) => ({ ...prev, ...patch }))}
+              onChangeVideoBackground={(patch) => setVideoBackground((prev) => ({ ...prev, ...patch }))}
+              onResetVideoTransform={() => setVideoTransform(DEFAULT_VIDEO_TRANSFORM)}
             />
           </div>
 

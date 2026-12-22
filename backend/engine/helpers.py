@@ -24,8 +24,11 @@ from .video.ass_generator import (
     spoken_text_of_seg,
     subtitle_text_of_seg,
 )
+from .video.color_presets import COLOR_FILTER_PRESETS_DATA
 from .video.encoder import build_video_encoder_args, is_ffmpeg_resource_exhaustion
 from .video.exporter import ExportPolicyError
+
+_VALID_COLOR_PRESET_IDS = {p["id"] for p in COLOR_FILTER_PRESETS_DATA.get("presets", []) if p.get("id")}
 
 ONE_FRAME_TOLERANCE: float = 1.0 / 24.0
 INLINE_TTS_THRESHOLD: int = 40
@@ -213,6 +216,47 @@ def _sanitize_background(bg: Any) -> dict[str, Any] | None:
     }
 
 
+def _sanitize_video_transform(vt: Any) -> dict[str, Any] | None:
+    if not isinstance(vt, dict):
+        return None
+    flip_h = bool(vt.get("flipH"))
+    flip_v = bool(vt.get("flipV"))
+
+    def clamp_crop(val: Any) -> float:
+        return max(0.0, min(45.0, to_finite_float(val, 0.0)))
+
+    crop_t = clamp_crop(vt.get("cropTop"))
+    crop_b = clamp_crop(vt.get("cropBottom"))
+    crop_l = clamp_crop(vt.get("cropLeft"))
+    crop_r = clamp_crop(vt.get("cropRight"))
+    if crop_l + crop_r > 80.0:
+        scale = 80.0 / (crop_l + crop_r)
+        crop_l *= scale
+        crop_r *= scale
+    if crop_t + crop_b > 80.0:
+        scale = 80.0 / (crop_t + crop_b)
+        crop_t *= scale
+        crop_b *= scale
+
+    raw_preset = str(vt.get("colorPreset") or "").strip() or None
+    color_preset = raw_preset if (raw_preset and raw_preset in _VALID_COLOR_PRESET_IDS) else None
+    color_intensity = max(0.0, min(1.0, to_finite_float(vt.get("colorIntensity"), 1.0)))
+
+    if not (flip_h or flip_v or crop_t > 0 or crop_b > 0 or crop_l > 0 or crop_r > 0 or (color_preset and color_intensity > 0)):
+        return None
+
+    return {
+        "flipH": flip_h,
+        "flipV": flip_v,
+        "cropTop": round(crop_t, 2),
+        "cropBottom": round(crop_b, 2),
+        "cropLeft": round(crop_l, 2),
+        "cropRight": round(crop_r, 2),
+        "colorPreset": color_preset,
+        "colorIntensity": round(color_intensity, 3),
+    }
+
+
 def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     fit_modes = {"speed_up_tts", "stretch_video", "natural_flow"}
     presets = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
@@ -245,6 +289,7 @@ def resolve_export_options(data: dict[str, Any], settings: dict[str, Any]) -> di
         "burnSubtitles": data.get("burnSubtitles") is not False,
         "burnOverlays": data.get("burnOverlays") is not False,
         "background": _sanitize_background(data.get("background")),
+        "videoTransform": _sanitize_video_transform(data.get("videoTransform")),
         "backgroundAudioPath": bg_audio if isinstance(bg_audio, str) and bg_audio else None,
         "ffmpegBin": data.get("ffmpegBinPath") or settings.get("ffmpegPath") or "ffmpeg",
     }

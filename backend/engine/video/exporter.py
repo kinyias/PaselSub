@@ -231,6 +231,7 @@ class FfmpegExporter:
         self._bg: dict[str, Any] | None = None
         self._bg_fps: int = 30
         self._comp: dict[str, Any] | None = None
+        self._video_transform: dict[str, Any] | None = None
         self._src_w: int = 0
         self._src_h: int = 0
         self._temp_dir: str | None = None
@@ -510,6 +511,53 @@ class FfmpegExporter:
             concat_ins.append(p_out)
         graph.append(f"{''.join(concat_ins)}concat=n={n}:v=1:a=0{out_pad}")
 
+    def _apply_video_transform(
+        self,
+        graph: list[str],
+        in_pad: str,
+        out_pad: str,
+        out_w: int,
+        out_h: int,
+    ) -> str:
+        vt = self._video_transform
+        if not vt or not isinstance(vt, dict):
+            if in_pad != out_pad:
+                graph.append(f"{in_pad}null{out_pad}")
+            return out_pad
+
+        parts: list[str] = []
+        ct = max(0.0, min(45.0, float(vt.get("cropTop") or 0.0))) / 100.0
+        cb = max(0.0, min(45.0, float(vt.get("cropBottom") or 0.0))) / 100.0
+        cl = max(0.0, min(45.0, float(vt.get("cropLeft") or 0.0))) / 100.0
+        cr = max(0.0, min(45.0, float(vt.get("cropRight") or 0.0))) / 100.0
+        if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
+            keep_w = max(0.2, 1.0 - cl - cr)
+            keep_h = max(0.2, 1.0 - ct - cb)
+            parts.append(
+                f"crop=w=max(2\\,trunc(iw*{keep_w:.4f}/2)*2):"
+                f"h=max(2\\,trunc(ih*{keep_h:.4f}/2)*2):"
+                f"x=trunc(iw*{cl:.4f}/2)*2:"
+                f"y=trunc(ih*{ct:.4f}/2)*2"
+            )
+        if vt.get("flipH"):
+            parts.append("hflip")
+        if vt.get("flipV"):
+            parts.append("vflip")
+        preset_id = vt.get("colorPreset")
+        if preset_id:
+            intensity = vt.get("colorIntensity", 1.0)
+            color_chain = build_color_filter_chain(str(preset_id), intensity, None, out_w, out_h)
+            if color_chain:
+                parts.append(color_chain)
+
+        if not parts:
+            if in_pad != out_pad:
+                graph.append(f"{in_pad}null{out_pad}")
+            return out_pad
+
+        graph.append(f"{in_pad}{','.join(parts)}{out_pad}")
+        return out_pad
+
     def _build_base_tracks(
         self,
         video_segs: list[dict[str, Any]],
@@ -521,12 +569,16 @@ class FfmpegExporter:
         bg_audio_idx: int = 0,
     ) -> None:
         a_in = f"[{bg_audio_idx}:a]"
+        has_vt = bool(self._video_transform)
         if not video_segs:
             dummy = {"hasBeenTransformed": False}
+            v_src = "[0:v]"
+            if has_vt:
+                v_src = self._apply_video_transform(graph, "[0:v]", "[vt_src]", out_w, out_h)
             if self._needs_compose(dummy, out_w, out_h):
-                self._compose_video_transform(graph, "[0:v]", dummy, out_w, out_h, "[vbase]", src_dur)
+                self._compose_video_transform(graph, v_src, dummy, out_w, out_h, "[vbase]", src_dur)
             else:
-                graph.append("[0:v]null[vbase]")
+                graph.append(f"{v_src}null[vbase]")
             if has_audio:
                 graph.append(f"{a_in}anull[abase]")
             return
@@ -538,11 +590,14 @@ class FfmpegExporter:
             ts = float(s0.get("trimStart") or 0)
             dur = s0["endTime"] - s0["startTime"]
             st_s, en_s = f"{ts:.4f}", f"{ts + dur:.4f}"
+            v_trim_pad = "[vt_trim0]" if has_vt else ("[vt0]" if self._needs_compose(s0, out_w, out_h) else "[vbase]")
+            graph.append(f"[0:v]trim=start={st_s}:end={en_s},setpts=PTS-STARTPTS{v_trim_pad}")
+            v_cur = v_trim_pad
+            if has_vt:
+                v_next = "[vt0]" if self._needs_compose(s0, out_w, out_h) else "[vbase]"
+                v_cur = self._apply_video_transform(graph, v_cur, v_next, out_w, out_h)
             if self._needs_compose(s0, out_w, out_h):
-                graph.append(f"[0:v]trim=start={st_s}:end={en_s},setpts=PTS-STARTPTS[vt0]")
-                self._compose_video_transform(graph, "[vt0]", s0, out_w, out_h, "[vbase]", dur)
-            else:
-                graph.append(f"[0:v]trim=start={st_s}:end={en_s},setpts=PTS-STARTPTS[vbase]")
+                self._compose_video_transform(graph, v_cur, s0, out_w, out_h, "[vbase]", dur)
             if has_audio:
                 graph.append(f"{a_in}atrim=start={st_s}:end={en_s},asetpts=PTS-STARTPTS[abase]")
             return
@@ -577,6 +632,9 @@ class FfmpegExporter:
             vin = f"[vsrc{i}]" if multi else "[0:v]"
             ain = f"[asrc{i}]" if multi else a_in
             graph.append(f"{vin}trim=start={st_s}:end={en_s},setpts=PTS-STARTPTS{vp}")
+            if has_vt:
+                vpt_fx = f"[vsegFX{i}]"
+                vp = self._apply_video_transform(graph, vp, vpt_fx, out_w, out_h)
             if has_audio:
                 graph.append(f"{ain}atrim=start={st_s}:end={en_s},asetpts=PTS-STARTPTS{ap}")
                 a_outs.append(ap)
@@ -1278,6 +1336,7 @@ class FfmpegExporter:
         self._extra_temp_files = []
         self._bg_fps = _js_round(float(opts["sourceFps"])) if _is_finite(opts.get("sourceFps")) and opts["sourceFps"] else 30
         self._comp = opts.get("composition") or None
+        self._video_transform = opts.get("videoTransform") or None
         self._src_w = _js_round(float(self._comp["sourceWidth"])) if (self._comp and _is_finite(self._comp.get("sourceWidth"))) else 0
         self._src_h = _js_round(float(self._comp["sourceHeight"])) if (self._comp and _is_finite(self._comp.get("sourceHeight"))) else 0
 
