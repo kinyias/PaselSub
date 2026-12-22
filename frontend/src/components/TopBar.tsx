@@ -62,7 +62,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [subMenuOpen]);
 
   return (
-    <header className="topbar pywebview-drag-region" id="app-topbar">
+    <header className="topbar" id="app-topbar">
       <div className="topbar-logo pywebview-no-drag">
         <img src="./logo.png" alt="PaselSub" className="logo-img" id="logo-icon-element" />
       </div>
