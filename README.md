@@ -25,6 +25,10 @@
   <img src="docs/assets/screenshot-main.png" alt="Giao diện chính của PaselSub Studio" width="100%" />
 </p>
 
+<p align="center">
+  <img src="docs/assets/paselsub.avif" alt="Demo PaselSub Studio" width="100%" />
+</p>
+
 ---
 
 ## Tính năng nổi bật
